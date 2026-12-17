@@ -28,3 +28,13 @@ node city/tests/catalogue-browser.mjs
 The browser check alters the inventory, terrain and original model bytes. It retries the model download, checks the matched footprint and translated bounds, and reads back the rendered WebGL pixels. It then visits Peng Chau and Ngong Ping. Use `--integrity-only` to run the first part alone. Interception is local to the browser and leaves the release unchanged.
 
 For the December 2026 release, run `CITY_SCREENSHOT=/tmp/ngong-ping.png node city/tests/catalogue-detail-browser.mjs` to verify the selected Monkey’s Tale Theatre building (`landsd/337237:0`). The test injects a damaged GLB response, checks that the selected base form remains in the scene, clicks Retry and confirms detailed geometry with ray casts and a compiled material.
+
+## Direct downloads from private R2
+
+The catalogue host can advertise `X-City-Downloads: r2-v1` on the verified entry response. Expose the header via CORS. Host the entry, inventory, model lookup shards and manifest on that origin. The viewer resolves an indexed asset via a credentialless GET to `/api/download?resolve=1&path=<encoded inventory pathname>`. The returned short-lived URL must use the HTTPS R2 endpoint and the same city, revision and asset path under the release prefix. The browser refuses redirects on both requests and verifies the actual download against the inventory hash. Never persist temporary links in the catalogue or test reports.
+
+For the browser tests above, use the catalogue URL in the build, never the storage endpoint. Both tests match signed asset paths independently of the signature. Repeat the checks against live R2 before switching production. Verify the legacy sandbox independently, including offline reload.
+
+### Cold-load measurement
+
+The local HTTPS rehearsal of `dbff9832a7d6-v1` requested all 500 terrain patches on startup at both 1200 and 390 CSS pixels. They account for 783,299,134 bytes of uncompressed JSON before bridge, tile and model requests. This is a sum of file sizes, not a measured internet transfer or a hardware performance benchmark. To reproduce, sum the inventory byte counts for the URLs in `manifest.terrainPatches`. The viewer currently waits for all of these in `init`. Before a broad rollout, check real transfer sizes and memory on target devices. Any later changes to terrain loading must keep rendering, sampling, collision and building support aligned.

@@ -13,10 +13,10 @@ try{
  assert.equal(await probe.evaluate(()=>!!window.__city),false);
  const pin=await probe.locator('meta[name=city-catalogue]').evaluate(el=>({content:el.content,dataset:{sha256:el.dataset.sha256}}));
  assert.notEqual(new URL(pin.content).origin,viewer.origin);
- await probe.unrouteAll();
+ await probe.unroute('**/hashes.json');
  await probe.goto(new URL('city/city-catalogue.js',viewer).href);
- await probe.route('**/city/data/terrain.json',route=>route.fulfill({body:'{}',headers:{'Access-Control-Allow-Origin':'*'}}));
- await probe.route('**/*.glb.gz',route=>route.fulfill({body:'altered',headers:{'Access-Control-Allow-Origin':'*'}}),{times:1});
+ await probe.route(url=>url.pathname.endsWith('/city/data/terrain.json'),route=>route.fulfill({body:'{}',headers:{'Access-Control-Allow-Origin':'*'}}));
+ await probe.route(url=>url.pathname.endsWith('.glb.gz'),route=>route.fulfill({body:'altered',headers:{'Access-Control-Allow-Origin':'*'}}),{times:1});
  // Decode a real GLB through the renderer. This checks the recorded base, roof,
  // footprint, source identity, translated bounds, geometry and collision buffers.
  const result=await probe.evaluate(async pin=>{
@@ -68,13 +68,21 @@ try{
   const mobile=width<760;
   const page=await browser.newPage({deviceScaleFactor:0.55,isMobile:mobile,hasTouch:mobile,viewport:{width,height:680},reducedMotion:'reduce'});
   const errors=[],remote=[],root=new URL('.',pin.content).href;
-  page.on('pageerror',error=>errors.push(error.message));
+  const storage='/city-models/hk/hong-kong/releases/'+new URL(root).pathname.split('/').at(-2)+'/city/data/';
+  const direct=u=>u.protocol==='https:'&&/^[0-9a-f]{32}\.r2\.cloudflarestorage\.com$/.test(u.host)&&
+   u.pathname.startsWith(storage)&&u.searchParams.has('X-Amz-Signature');
+  const resolver=u=>u.origin===new URL(root).origin&&u.pathname==='/api/download';
+  page.on('pageerror',error=>errors.push(error.message.replace(/\?[^\s]*/g,'[query omitted]')));
   page.on('request',request=>{
-   const url=request.url();
-   if(url.startsWith(root))remote.push(url);
-   else if(url.includes('/city/data/'))errors.push('Unexpected city origin '+url);
+   const url=new URL(request.url());
+   if(url.href.startsWith(root)||direct(url))remote.push(url.pathname);
+   else if(url.pathname.includes('/city/data/'))errors.push('Unexpected city origin '+url.origin+url.pathname);
   });
-  page.on('response',r=>{if((r.url().startsWith(root)||new URL(r.url()).origin===viewer.origin)&&!r.ok()&&r.status()!==304)errors.push(r.status()+' '+r.url());});
+  page.on('response',r=>{
+   const u=new URL(r.url());
+   if((r.url().startsWith(root)||direct(u)||resolver(u)||u.origin===viewer.origin)&&!r.ok()&&r.status()!==304)
+    errors.push(r.status()+' '+u.origin+u.pathname);
+  });
   const url=new URL(viewer);url.searchParams.set('district',place);
   await page.goto(url.href);
   await page.waitForFunction(()=>{

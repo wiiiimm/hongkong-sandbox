@@ -28,12 +28,17 @@ try{
  },uid);
  console.log('Loaded remote base and catalogue',uid,asset);
  assert.notEqual(new URL(asset).origin,viewer.origin);
- await page.route(asset,route=>route.fulfill({body:'altered',headers:{'Access-Control-Allow-Origin':'*'}}));
+ const logical=new URL(asset);
+ const r2Path=logical.pathname.replace(/^\/v1\/hk\/hong-kong\/([^/]+)\//,'/city-models/hk/hong-kong/releases/$1/');
+ const isAsset=url=>url.href===asset||(
+  url.protocol==='https:'&&/^[a-f0-9]{32}\.r2\.cloudflarestorage\.com$/.test(url.host)&&
+  url.pathname===r2Path&&url.searchParams.has('X-Amz-Signature'));
+ await page.route(isAsset,route=>route.fulfill({body:'altered',headers:{'Access-Control-Allow-Origin':'*'}}));
  await page.evaluate(uid=>window.review.visitBuilding(window.review.stream.getLoadedBuilding(uid)),uid);
  await page.waitForFunction(uid=>window.review.officialModels.cache.errors.has(uid),uid);
  assert.equal(await page.evaluate(uid=>window.__city.state.selectedId===uid&&!window.review.stream.getLoadedBuilding(uid).modelGeometry,uid),true);
  console.log('Retained base after failed integrity check');
- await page.unroute(asset);
+ await page.unroute(isAsset);
  await page.locator('#stream-retry').click();
  await page.waitForFunction(uid=>window.review.stream.detailedModels.get(uid)?.active&&document.querySelector('#building-height-label').textContent==='OUTLINE HEIGHT',uid);
  const proof=await page.evaluate(async uid=>{
