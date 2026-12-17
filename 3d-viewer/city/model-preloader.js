@@ -1,3 +1,4 @@
+import {fetchCityData} from './city-catalogue.js';
 const distanceSquared=(entry,[x,z])=>{
  const bounds=entry.worldBounds,cx=(bounds[0][0]+bounds[1][0])/2,cz=(bounds[0][2]+bounds[1][2])/2;
  return (cx-x)**2+(cz-z)**2;
@@ -37,7 +38,7 @@ export class ModelPreloader{
    const controller=new AbortController();this.controller=controller;
    try{
     let bytes;if(this.byteCache)bytes=await this.byteCache.get(entry,{fetcher:this.fetcher,signal:controller.signal});else{
-    const response=await this.fetcher(entry.assetURL,{signal:controller.signal,cache:'force-cache'});
+    const response=await fetchCityData(entry.assetURL,{signal:controller.signal,cache:'force-cache'},this.fetcher);
     if(!response.ok)throw new Error('HTTP '+response.status);
     bytes=await response.arrayBuffer();}if(bytes.byteLength!==entry.bytes)throw new Error('Unexpected byte count');
     if(this.runToken!==token)break;this.done.add(entry.uid);this.bytesDone+=entry.bytes;this.sessionBytes+=entry.bytes;this.sessionModels++;

@@ -1,3 +1,4 @@
+import {fetchCityData} from './city-catalogue.js';
 import * as THREE from '../vendor/three.module.js';
 import {SURFACE_STYLES,surfaceBounds,validateRegionalPackage} from './regional-data.js';
 import {distanceToBounds} from './tile-cache.js';
@@ -40,7 +41,7 @@ export class RegionalDetail {
   this.pending++;this.errors.delete(url);this.onChange();
   const request=(async()=>{
    try{
-    const response=await fetch(url,{signal:controller.signal});if(!response.ok)throw new Error(`HTTP ${response.status}`);
+    const response=await fetchCityData(url,{signal:controller.signal});if(!response.ok)throw new Error(`HTTP ${response.status}`);
     const data=validateRegionalPackage(await response.json());
     if(this.disposed)return;
     for(const surface of data.surfaces){

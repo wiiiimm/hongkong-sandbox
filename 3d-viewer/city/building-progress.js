@@ -14,14 +14,26 @@ export function coveragePresentation(data){
   sourcePending:g.noMatchedSource-g.enhancedOutside-g.goodToGoOutside,
   date:new Date(data.updatedAt).toLocaleDateString('en-HK',{day:'numeric',month:'short',year:'numeric',timeZone:'Asia/Hong_Kong'}),percentage:percentText(percent)};
 }
-export async function bindBuildingProgress(manifest,{doc=document,fetcher=fetch}={}){
+export async function bindBuildingProgress(manifest,{doc=document,fetcher=fetch,originalCount}={}){
  const dialog=doc.getElementById('building-progress'),open=doc.getElementById('progress-open'),close=doc.getElementById('progress-close');
  open.addEventListener('click',()=>dialog.showModal());close.addEventListener('click',()=>dialog.close());
  dialog.addEventListener('click',e=>{if(e.target===dialog){const r=dialog.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)dialog.close();}});
  const unavailable=message=>{doc.getElementById('progress-status').textContent=message;doc.getElementById('progress-values').hidden=true;doc.getElementById('progress-chip').textContent='—';doc.getElementById('progress-chip-total').textContent='Updating';doc.getElementById('progress-chip-source').textContent='—';doc.getElementById('progress-chip-percent').textContent='Statistics unavailable';open.setAttribute('aria-label','Model progress: statistics unavailable');};
  try{
   const response=await fetcher('city/data/building-progress.json',{cache:'no-cache'});if(!response.ok)throw Error('Statistics unavailable');
-  const data=await response.json(),p=coveragePresentation(data);if(!p)throw Error('Statistics unavailable');
+  const data=await response.json(),p=coveragePresentation(data);
+  // A projected release can have verified totals without a matching review snapshot.
+  if(data?.version===3&&data.status==='unavailable'&&data.baseCount===manifest.counts?.buildings&&
+     Number.isSafeInteger(originalCount)&&originalCount>=0&&originalCount<=data.baseCount&&data.originalCount===originalCount){
+   const total=data.baseCount.toLocaleString('en-HK'),detailed=originalCount.toLocaleString('en-HK');
+   const summary=total+' building forms and '+detailed+' detailed models in this release.';
+   unavailable(summary+' Government review statistics are unavailable.');
+   doc.getElementById('progress-chip-total').textContent=total;
+   doc.getElementById('progress-chip').textContent=detailed;
+   doc.getElementById('progress-chip-percent').textContent='Current release';
+   open.setAttribute('aria-label','Model progress: '+summary);return;
+  }
+  if(!p)throw Error('Statistics unavailable');
   const actual=await sha256Hex(new TextEncoder().encode(JSON.stringify(manifest)));
   if(actual!==data.manifestDigest){unavailable('Statistics are being updated for this map version.');return;}
   const number=n=>n.toLocaleString('en-HK'),compact=n=>n.toLocaleString('en-HK',{notation:'compact',maximumFractionDigits:1}).toLowerCase(),g=p.government;

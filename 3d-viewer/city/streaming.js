@@ -1,4 +1,4 @@
-import {cityDataURL} from './city-catalogue.js';
+import {fetchCityData} from './city-catalogue.js';
 import {reviewedOsmApronFormMatches} from './official-model-reviewed-osm-apron.js';
 import {reviewedOsmRoofFormMatches} from './official-model-reviewed-osm-roof.js';
 import {activationGroupMembers} from './model-activation-groups.js';
@@ -24,7 +24,7 @@ export class CityStreaming {
   this.cache=new TileCache({abortOnPause:false,limit:30,concurrency:2,load:(id,signal)=>this.load(id,signal),dispose:entry=>{for(const g of [entry.buildings.group,entry.roads,entry.nature.group])disposeGroup(g);},onChange:()=>{this.revision++;this.sync();this.suppressInfrastructureBuildings(this.infrastructureBuildingUids).catch(()=>{});this.onChange?.();}});
  }
  async load(id,signal){
-  const read=async(url,label)=>{const response=await fetch(cityDataURL(url),{signal});if(!response.ok)throw new Error(`${label} ${id}: HTTP ${response.status}`);return response.json();};
+  const read=async(url,label)=>{const response=await fetchCityData(url,{signal});if(!response.ok)throw new Error(`${label} ${id}: HTTP ${response.status}`);return response.json();};
   // Profiles must arrive before facade attributes are baked. Both requests share
   // the tile cancellation signal and the existing readiness/retry lifecycle.
   const [data,activity]=await Promise.all([read(this.meta.get(id).url,'City section'),this.manifest.activityTiles?read(`city/data/activity/${id}.json`,'City activity'):this.activity]);

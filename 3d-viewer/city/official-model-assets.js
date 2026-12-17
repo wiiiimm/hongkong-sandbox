@@ -1,3 +1,4 @@
+import {modelAssetURL,fetchCityData} from './city-catalogue.js';
 import {reviewedOsmApronSuppression,validateReviewedOsmApronDeclaration} from './official-model-reviewed-osm-apron.js';
 import {reviewedOsmRoofSuppression,validateReviewedOsmRoofDeclaration} from './official-model-reviewed-osm-roof.js';
 import {sha256Hex} from './sha256.js';
@@ -29,10 +30,8 @@ export function prepareModelCatalogue(data,url){
    if(r.verticalPlacementBasis!=='current-recorded-top-height'||!Array.isArray(sourceBounds)||sourceBounds.length!==2||!sourceBounds.every(p=>Array.isArray(p)&&p.length===3&&p.every(Number.isFinite))||sourceBounds[0].some((v,i)=>v>=sourceBounds[1][i]))throw new Error('Invalid vertical placement evidence '+r?.uid);
    if(sourceBounds.flat().some((v,i)=>Math.abs(v+(i%3===1?verticalOffset:0)-b.flat()[i])>.002)||Math.abs(b[1][1]-r.recordedTopHeight)>.002)throw new Error('Invalid vertical placement alignment '+r?.uid);
   }else if(sourceBounds!==undefined||r.verticalPlacementBasis!==undefined)throw new Error('Unexpected vertical placement evidence '+r?.uid);
-  seen.add(r.uid);const assetURL=new URL(r.asset,url);
-  if(assetURL.origin!==new URL(url).origin)throw new Error('Model assets must share catalogue origin');
-  assetURL.searchParams.set('v',r.sha256);
-  return {...r,assetURL:assetURL.href,catalogueURL:url,rootTranslation:data.rootTranslation,coordinatePolicy:data.coordinatePolicy,datasetId:data.datasetId};
+  seen.add(r.uid);const assetURL=modelAssetURL(r,url);
+  return {...r,assetURL,catalogueURL:url,rootTranslation:data.rootTranslation,coordinatePolicy:data.coordinatePolicy,datasetId:data.datasetId};
  });
 }
 export function modelBudget(entry){
@@ -81,7 +80,7 @@ export async function loadOfficialModel(entry,building,lighting,{signal,fetcher=
  const fetchStart=metrics.start();if(!byteCache)metrics.count('modelRequests');
  if(signal?.aborted)throw abort();let compressed;
  if(byteCache)compressed=await byteCache.get(entry,{fetcher});
- else{const response=await fetcher(entry.assetURL,{signal});if(!response.ok)throw new Error('Official model HTTP '+response.status);compressed=await boundedBytes(response.body,entry.bytes,signal);}
+ else{const response=await fetchCityData(entry.assetURL,{signal},fetcher);if(!response.ok)throw new Error('Official model HTTP '+response.status);compressed=await boundedBytes(response.body,entry.bytes,signal);}
  if(await sha256Hex(compressed)!==entry.sha256){byteCache?.delete(entry);throw new Error('Official model SHA-256 mismatch');}
  metrics.end('modelFetchMs',fetchStart);await beforeDecode(signal);const decodeStart=metrics.start();
  const bytes=await boundedBytes(new Blob([compressed]).stream().pipeThrough(new DecompressionStream('gzip')),entry.glbBytes,signal),source=entry.variantId?variantGLB(bytes,entry.codec):nativeGLB(bytes);
