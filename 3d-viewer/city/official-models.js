@@ -1,3 +1,4 @@
+import {fetchCityData} from './city-catalogue.js';
 import {activationGroupMembers} from './model-activation-groups.js';
 import {AtomicModelGroups} from './model-group-lifecycle.js';
 import {ModelSpatialIndex,projectedBounds} from './model-spatial-index.js';
@@ -28,7 +29,7 @@ export class OfficialModelLayer{
   const controller=new AbortController();this.catalogueErrors.delete(url);
   const promise=Promise.resolve().then(async()=>{
    try{
-    const response=await fetch(url,{signal:controller.signal});if(!response.ok)throw new Error('Model catalogue HTTP '+response.status);
+    const response=await fetchCityData(url,{signal:controller.signal});if(!response.ok)throw new Error('Model catalogue HTTP '+response.status);
     const text=await response.text();if(text.length>1024*1024)throw new Error('Model catalogue exceeds compact inventory budget');
     const raw=JSON.parse(text),entries=await attachModelVariants(prepareModelCatalogue(raw,url),raw,url);
     if(this.closed||controller.signal.aborted)return false;
