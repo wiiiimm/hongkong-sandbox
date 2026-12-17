@@ -60,8 +60,8 @@ removed URLs and caches before treating a removal as complete.
      publish.
 
    Point the staging gateway at the city destination, independently confirm
-   its bucket binding and prefix, then run
-   `python3 .github/scripts/sandbox_assets.py verify --origin https://STAGING_HOST`.
+   its signed R2 destination and prefix, then run
+   `python3 .github/scripts/sandbox_assets.py verify --direct-r2 --origin https://STAGING_HOST`.
    This checks SHA-256 and exactly one valid CORS origin field for every
    file. Matching bytes alone cannot distinguish an old origin or a cache hit.
 4. Apply the Cut over settings, including removing `R2_BUCKET`. Keep dispatches
@@ -70,7 +70,7 @@ removed URLs and caches before treating a removal as complete.
    Recheck the rollback inventory and restore any missing objects from the
    verified copy before proceeding. Dispatch on main and confirm only the city
    destination was written. Changing variables alone never starts a run.
-5. Switch the public gateway, verify the binding, rerun the default HTTP check
+5. Switch the public gateway, verify the destination, rerun the HTTP check with `--direct-r2`
    and test a fresh viewer load and offline reload. Resume data changes after
    success. Retire obsolete grants and keep the legacy bucket and rollback
    copy until all clients have migrated and the rollback window has closed.

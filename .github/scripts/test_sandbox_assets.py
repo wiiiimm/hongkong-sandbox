@@ -71,6 +71,23 @@ class SandboxAssetsTest(unittest.TestCase):
                 patch.object(assets, "urlopen", return_value=response):
             assets.verify(assets.ORIGIN)
 
+    def test_signed_redirect_must_match_exact_object(self):
+        key = "hk-georef.json"
+        url = "https://" + "a" * 32 + ".r2.cloudflarestorage.com/city-models/hk/hong-kong/data/" + key
+        signed = url + "?X-Amz-Signature=test"
+        for target in [signed, url, signed.replace("hk-georef", "other"), signed.replace("https:", "http:"),
+                       signed.replace("cloudflarestorage.com", "example.org"), signed.replace("data/", "sources/")]:
+            headers = HTTPMessage()
+            headers.add_header("Access-Control-Allow-Origin", "*")
+            headers.add_header("Location", target)
+            with patch.object(assets, "build_opener") as opener:
+                opener.return_value.open.side_effect = assets.HTTPError("https://test", 307, "", headers, io.BytesIO())
+                if target == signed:
+                    self.assertEqual(assets.signed_location(None, key), signed)
+                else:
+                    with self.assertRaises(ValueError):
+                        assets.signed_location(None, key)
+
     def test_verify_requires_one_valid_cors_field(self):
         for cors in [[], ["https://other.example"], ["*", "*"], [assets.APP, assets.APP],
                      [assets.APP, "*"], ["*, *"]]:

@@ -6,8 +6,9 @@ import os
 from pathlib import Path
 import re
 import subprocess
-from urllib.parse import quote
-from urllib.request import Request, urlopen
+from urllib.parse import quote, urlsplit, parse_qs
+from urllib.request import Request, urlopen, build_opener, HTTPRedirectHandler
+from urllib.error import HTTPError
 
 REPOSITORY = "wiiiimm/hongkong-sandbox"
 APP = "https://hongkong-sandbox.wiiiimm.codes"
@@ -56,7 +57,29 @@ def publish():
         ], check=True)
 
 
-def verify(origin):
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+def signed_location(request, key):
+    try:
+        with build_opener(NoRedirect).open(request, timeout=60):
+            raise ValueError("Expected a direct R2 redirect")
+    except HTTPError as response:
+        with response:
+            if response.code != 307 or response.headers.get_all("Access-Control-Allow-Origin") not in ([APP], ["*"]):
+                raise ValueError(f"Unexpected redirect or CORS for {key}") from None
+            location = response.headers.get("Location", "")
+    target = urlsplit(location)
+    if (target.scheme != "https" or not re.fullmatch(r"[a-f0-9]{32}\.r2\.cloudflarestorage\.com", target.netloc)
+            or target.path != f"/{CITY}/{CITY_PREFIX}{quote(key)}" or target.fragment
+            or "X-Amz-Signature" not in parse_qs(target.query)):
+        raise ValueError(f"Unexpected R2 destination for {key}")
+    return location
+
+
+def verify(origin, direct_r2=False):
     files = sorted(p for p in DATA.rglob("*") if p.is_file() and not p.is_symlink())
     if not files:
         raise ValueError("Empty sandbox data checkout")
@@ -64,9 +87,14 @@ def verify(origin):
         key = path.relative_to(DATA).as_posix()
         url = f"{origin.rstrip('/')}/data/{quote(key)}"
         request = Request(url, headers={"Origin": APP, "Cache-Control": "no-cache", "User-Agent": "hk-sandbox-asset-check/1.0"})
-        with urlopen(request, timeout=60) as response:
+        if direct_r2:
+            url = signed_location(request, key)
+            # A cross-origin redirect can cause the browser to send a null Origin.
+            request = Request(url, headers={"Origin": "null"})
+        opener = build_opener(NoRedirect).open if direct_r2 else urlopen
+        with opener(request, timeout=60) as response:
             cors = response.headers.get_all("Access-Control-Allow-Origin")
-            if response.status != 200 or response.url != url or cors not in ([APP], ["*"]):
+            if response.status != 200 or response.url != url or cors not in ((["*"],) if direct_r2 else ([APP], ["*"])):
                 raise ValueError(f"Unexpected HTTP response, redirect or CORS for {key}")
             expected = hashlib.sha256(path.read_bytes()).digest()
             if hashlib.sha256(response.read()).digest() != expected:
@@ -78,9 +106,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("publish")
-    commands.add_parser("verify").add_argument("--origin", default=ORIGIN)
+    check = commands.add_parser("verify")
+    check.add_argument("--origin", default=ORIGIN)
+    check.add_argument("--direct-r2", action="store_true")
     args = parser.parse_args()
     if args.command == "verify":
-        verify(args.origin)
+        verify(args.origin, args.direct_r2)
     else:
         publish()
