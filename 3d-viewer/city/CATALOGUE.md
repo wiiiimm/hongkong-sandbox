@@ -1,14 +1,28 @@
-# Building a separate city viewer
+# Building the viewer from a pinned catalogue
 
-Run the standalone builder from `3d-viewer` with an empty destination outside the source tree. Provide an immutable catalogue URL and its independently verified SHA-256 digest.
+From `3d-viewer`, supply the release URL and its independently verified SHA-256 digest. The URL must end in `/v1/hk/hong-kong/<revision>/catalogue.json`. Use HTTPS for releases. A private preview must use loopback hosting. Credentials, signed URLs and query parameters are rejected.
 
 ```sh
+export CITY_CATALOGUE_URL CITY_CATALOGUE_SHA256
 node scripts/build-catalogue-viewer.mjs /tmp/viewer-preview "$CITY_CATALOGUE_URL" "$CITY_CATALOGUE_SHA256"
 python3 -m http.server 4176 --bind 127.0.0.1 --directory /tmp/viewer-preview
 ```
 
-Serve the catalogue separately. Allow GET requests from the viewer origin, including requests for binary gzip files. Serve .glb.gz as raw gzip bytes without HTTP Content-Encoding so the viewer can check their recorded digest. For private snapshots use a loopback origin only. Never include bucket secrets, database credentials or signed links in the build.
+Choose a new output directory. The builder copies both the original terrain viewer and the City runtime, including local aircraft, weather inputs and renderer dependencies. It skips the city dataset, model trials, tests and generation tools. It does not download the catalogue or need a bucket credential.
 
-The viewer validates a static city-catalogue-v1 entry and its pinned manifest. It checks the country, city, revision, reference system, origin, vertical datum and base count. Invalid pins stop the preview. The build excludes city/data. Terrain, tiles, activity, regional detail, bridges, placement catalogues, original models and progress use that same immutable revision. Aircraft, environmental inputs and renderer dependencies remain in the viewer. The regular city.html entry retains the existing local loading behaviour.
+Vercel uses `node scripts/build-catalogue-viewer.mjs --site` with output directory `dist`. Configure the two environment variables together on the intended preview. During migration, leaving both unset retains the legacy local data build and its progress generator. A partial pin fails the build. The private loopback option is disabled on Vercel. The source page still supports local development with the historical dataset.
 
-Test both desktop and mobile against the separate origin. Confirm that no requests for city/data go to the viewer server, and verify the visible base forms, detailed model and terrain alignment before switching any live URLs. A successful private preview confers no release approval.
+## Hosting and verification
+
+Allow cross-origin GET requests from the viewer. Serve GLB gzip files as raw bytes without HTTP Content-Encoding. JSON may use HTTP compression. Avoid redirects, including host and trailing slash redirects. Each release must be immutable.
+
+The browser checks the pinned entry, CRS, origin, vertical datum, revision, manifest and hash inventory before loading the scene. Every subsequent city request uses the inventory's SHA-256 and refuses redirects. The original and approved variant URLs resolve relative to their placement catalogue. The loader checks identity, placement and geometry before replacing a base form. Missing detail leaves the base visible. The release totals are independent of historical government review percentages.
+
+Run these checks with the City Playwright development dependency and Chromium installed. The browser test needs a built viewer and a separate catalogue server. Set `CITY_URL` if the page is served elsewhere.
+
+```sh
+node --test city/tests/{city-catalogue,catalogue-build,model-variants,official-models}.test.js
+node city/tests/catalogue-browser.mjs
+```
+
+The browser check alters the inventory, terrain and original model bytes. It retries the model download, checks the matched footprint and translated bounds, and reads back the rendered WebGL pixels. It then visits Peng Chau and Ngong Ping. Use `--integrity-only` to run the first part alone. Interception is local to the browser and leaves the release unchanged.
