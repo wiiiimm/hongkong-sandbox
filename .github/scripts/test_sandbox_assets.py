@@ -1,3 +1,4 @@
+from http.client import HTTPMessage
 import io
 import os
 from pathlib import Path
@@ -58,17 +59,32 @@ class SandboxAssetsTest(unittest.TestCase):
             self.assertIn(assets.ORIGIN, code)
             self.assertIn(assets.APP.removeprefix("https://"), code)
 
-    def test_verify_rejects_wrong_bytes_cors_or_redirect(self):
+    def verify_file(self, cors, *, body=None, redirect=False):
         file = assets.DATA / "hk-georef.json"
-        for body, cors, redirect in [(b"wrong", assets.APP, False), (file.read_bytes(), "", False),
-                                     (file.read_bytes(), assets.APP, True)]:
-            response = io.BytesIO(body)
-            response.headers = {"Access-Control-Allow-Origin": cors}
-            response.status = 200
-            response.url = assets.ORIGIN + ("/bad" if redirect else "/data/hk-georef.json")
-            with patch.object(Path, "rglob", return_value=[file]), \
-                    patch.object(assets, "urlopen", return_value=response), self.assertRaises(ValueError):
-                assets.verify(assets.ORIGIN)
+        response = io.BytesIO(file.read_bytes() if body is None else body)
+        response.headers = HTTPMessage()
+        for value in cors:
+            response.headers.add_header("Access-Control-Allow-Origin", value)
+        response.status = 200
+        response.url = assets.ORIGIN + ("/bad" if redirect else "/data/hk-georef.json")
+        with patch.object(Path, "rglob", return_value=[file]), \
+                patch.object(assets, "urlopen", return_value=response):
+            assets.verify(assets.ORIGIN)
+
+    def test_verify_requires_one_valid_cors_field(self):
+        for cors in [[], ["https://other.example"], ["*", "*"], [assets.APP, assets.APP],
+                     [assets.APP, "*"], ["*, *"]]:
+            with self.subTest(cors=cors), self.assertRaisesRegex(ValueError, "CORS"):
+                self.verify_file(cors)
+        for cors in [[assets.APP], ["*"]]:
+            with self.subTest(cors=cors), patch("builtins.print"):
+                self.verify_file(cors)
+
+    def test_verify_rejects_wrong_bytes_or_redirect(self):
+        with self.assertRaisesRegex(ValueError, "SHA-256"):
+            self.verify_file([assets.APP], body=b"wrong")
+        with self.assertRaisesRegex(ValueError, "redirect"):
+            self.verify_file([assets.APP], redirect=True)
 
 
 if __name__ == "__main__":

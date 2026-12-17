@@ -65,8 +65,8 @@ def verify(origin):
         url = f"{origin.rstrip('/')}/data/{quote(key)}"
         request = Request(url, headers={"Origin": APP, "Cache-Control": "no-cache", "User-Agent": "hk-sandbox-asset-check/1.0"})
         with urlopen(request, timeout=60) as response:
-            cors = response.headers.get("Access-Control-Allow-Origin")
-            if response.status != 200 or response.url != url or cors not in (APP, "*"):
+            cors = response.headers.get_all("Access-Control-Allow-Origin")
+            if response.status != 200 or response.url != url or cors not in ([APP], ["*"]):
                 raise ValueError(f"Unexpected HTTP response, redirect or CORS for {key}")
             expected = hashlib.sha256(path.read_bytes()).digest()
             if hashlib.sha256(response.read()).digest() != expected:
