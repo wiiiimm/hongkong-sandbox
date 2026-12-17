@@ -76,3 +76,33 @@ test('projected releases display verified model counts without carrying forward 
  await show(10);
  assert.equal(nodes.get('progress-chip').textContent,'—');
 });
+
+test('direct R2 mode signs only indexed paths and keeps integrity on the actual bytes',async()=>{
+ const meta={content:url+'catalogue.json',dataset:{sha256:hash(JSON.stringify(entry))}};
+ await openCityCatalogue(meta,path=>new Response(path.endsWith(file)?manifest:path.endsWith('/hashes.json')?inventory:JSON.stringify(entry),
+   {headers:{'X-City-Downloads':'r2-v1'}}));
+ const target='https://'+'a'.repeat(32)+'.r2.cloudflarestorage.com/city-models/hk/hong-kong/releases/a1/city/data/terrain.json?X-Amz-Signature=test';
+ const path='city/data/terrain.json';
+ let count=0;
+ const result=await fetchCityData(path,{},(u,options)=>{
+  count++;
+  assert.equal(options.redirect,'error');
+  assert.equal(options.credentials,'omit');
+  if(count===1){
+   assert.equal(new URL(u).pathname,'/api/download');
+   assert.equal(new URL(u).searchParams.get('path'),new URL(url+path).pathname);
+   return Response.json({url:target});
+  }
+  assert.equal(u,target);
+  assert.equal(options.integrity,'sha256-'+createHash('sha256').update('terrain').digest('base64'));
+  return new Response('terrain');
+ });
+ assert.equal(count,2);
+ assert.equal(await result.text(),'terrain');
+ for(const destination of [target.replace('https:','http:'),target.replace('terrain','other'),
+   target.replace('releases','snapshots'),target.replace('cloudflarestorage.com','example.org'),target.split('?')[0]]){
+  await assert.rejects(fetchCityData(path,{},()=>Response.json({url:destination})),/Invalid R2/);
+ }
+ await assert.rejects(fetchCityData(path,{},()=>new Response(null,{status:503})),/unavailable/);
+ await openCityCatalogue(null);
+});

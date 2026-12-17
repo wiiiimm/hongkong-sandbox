@@ -37,7 +37,23 @@ export async function fetchCityData(input,options={},fetcher=fetch){
  const url=input.startsWith('city/data/')?cityDataURL(input):input;
  const {sha256}=inventoryItem(url);
  const integrity='sha256-'+btoa(String.fromCharCode(...sha256.match(/../g).map(byte=>parseInt(byte,16))));
- return fetcher(url,{...options,integrity,credentials:'omit',redirect:'error'});
+ let target=url;
+ if(release.direct&&url!==release.root+'city/data/manifest.json'){
+  const path=new URL(url).pathname;
+  const resolver=new URL('/api/download',release.root);
+  resolver.searchParams.set('resolve','1');
+  resolver.searchParams.set('path',path);
+  const response=await fetcher(resolver.href,{signal:options.signal,credentials:'omit',redirect:'error'});
+  if(!response.ok)throw Error('Download URL unavailable (HTTP '+response.status+')');
+  const signed=new URL((await response.json()).url);
+  const revision=release.root.split('/').at(-2);
+  const expected='/city-models/hk/hong-kong/releases/'+revision+'/'+url.slice(release.root.length);
+  if(signed.protocol!=='https:'||signed.username||signed.password||signed.port||signed.hash||
+     !/^[a-f0-9]{32}\.r2\.cloudflarestorage\.com$/.test(signed.hostname)||
+     signed.pathname!==expected||!signed.searchParams.has('X-Amz-Signature'))throw Error('Invalid R2 download URL');
+  target=signed.href;
+ }
+ return fetcher(target,{...options,integrity,credentials:'omit',redirect:'error'});
 }
 
 export function modelAssetURL(entry,catalogue){
@@ -53,12 +69,13 @@ export function modelAssetURL(entry,catalogue){
  return url.href;
 }
 
-async function verifiedJSON(url,hash,fetcher){
+async function verifiedJSON(url,hash,fetcher,onVerified){
  if(!digest.test(hash))throw Error('Missing catalogue integrity pin');
  const response=await fetcher(url,{redirect:'error',credentials:'omit'});
  if(!response.ok)throw Error('Catalogue HTTP '+response.status);
  const bytes=new Uint8Array(await response.arrayBuffer());
  if(await sha256Hex(bytes)!==hash)throw Error('Catalogue integrity mismatch');
+ onVerified?.(response);
  return JSON.parse(new TextDecoder().decode(bytes));
 }
 
@@ -67,7 +84,10 @@ export async function openCityCatalogue(meta,fetcher=fetch){
  release=undefined;
  if(!meta)return null;
  const url=catalogueURL(meta.content);
- const entry=await verifiedJSON(url.href,meta.dataset.sha256,fetcher);
+ let direct=false;
+ const entry=await verifiedJSON(url.href,meta.dataset.sha256,fetcher,response=>{
+  direct=response.headers.get('X-City-Downloads')==='r2-v1';
+ });
  if(entry.schema!=='city-catalogue-v1'||entry.country!=='hk'||entry.city!=='hong-kong'||
     entry.crs!=='EPSG:2326'||entry.verticalDatum!=='Hong Kong Principal Datum'||
     JSON.stringify(entry.origin)!=='[834500,816500]'||!Number.isSafeInteger(entry.baseCount)||entry.baseCount<=0||
@@ -82,6 +102,6 @@ export async function openCityCatalogue(meta,fetcher=fetch){
  if(manifest.crs!==entry.crs||JSON.stringify(manifest.origin)!==JSON.stringify(entry.origin)||
     manifest.counts?.buildings!==entry.baseCount||hashes[entry.manifest]?.sha256!==entry.manifestSha256)
   throw Error('City manifest mismatch');
- release={root,hashes,originalCount:entry.originalCount};
+ release={root,hashes,direct,originalCount:entry.originalCount};
  return manifest;
 }
