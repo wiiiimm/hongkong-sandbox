@@ -26,3 +26,5 @@ node city/tests/catalogue-browser.mjs
 ```
 
 The browser check alters the inventory, terrain and original model bytes. It retries the model download, checks the matched footprint and translated bounds, and reads back the rendered WebGL pixels. It then visits Peng Chau and Ngong Ping. Use `--integrity-only` to run the first part alone. Interception is local to the browser and leaves the release unchanged.
+
+For the December 2026 release, run `CITY_SCREENSHOT=/tmp/ngong-ping.png node city/tests/catalogue-detail-browser.mjs` to verify the selected Monkey’s Tale Theatre building (`landsd/337237:0`). The test injects a damaged GLB response, checks that the selected base form remains in the scene, clicks Retry and confirms detailed geometry with ray casts and a compiled material.
