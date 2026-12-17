@@ -20,15 +20,15 @@ The official repository uses these Actions **variables**. Empty means unset.
 
 Never set `R2_BUCKET` to `city-models`. Older workflow revisions can dispatch
 a sync with deletion under `s3://$R2_BUCKET/data/` from a feature branch.
-Removing the variable disables those legacy jobs. The new publisher runs
-only on main and fails if both variables are missing or either is unexpected.
+Removing the variable blocks new legacy jobs. A run that already read it can
+still write or delete objects. The new publisher runs only on main and fails
+if both variables are missing or either is unexpected.
 Forks may still opt in with their own `R2_BUCKET`.
 
 Keep the Actions secrets `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID` and
-`R2_SECRET_ACCESS_KEY` scoped to the required storage. Staging requires a
-credential that can write both destinations. If separate credentials are
-required, freeze data changes, pre-stage the new files separately, and switch
-credentials and variables together during cutover.
+`R2_SECRET_ACCESS_KEY` scoped to the required storage. The publisher uses one
+credential set per run. Use the Stage row only when that credential can write
+both destinations. Separate credentials require the single-target path below.
 
 Each run copies the complete viewer data directory, about 32 MB at the time
 of migration, including equal-length changes. It never deletes remote objects.
@@ -44,18 +44,40 @@ removed URLs and caches before treating a removal as complete.
    python3 .github/scripts/sandbox_assets.py verify
    ```
 
-2. After merging the guarded publisher, enable staging and run **Sync data
-   assets to R2** on main. Ensure both copies succeeded. Changing variables
-   alone does not trigger a run. Check the staged gateway with
+2. After merging the guarded publisher, pause data changes and legacy
+   dispatches. Wait for the merge-triggered run to finish. Check all refs of
+   `sync-r2-assets.yml` for queued and running jobs, including manual runs.
+   Stop legacy writers and confirm no jobs remain before taking a verified
+   rollback copy and inventory of the legacy objects, including files absent
+   from main. Reconcile any deletions against the prior inventory or backups.
+3. Stage the same main revision using the applicable credential path.
+
+   - **One credential for both targets** — Apply the Stage settings and
+     dispatch **Sync data assets to R2** on main. Confirm both copies succeeded.
+   - **Separate credentials** — Leave Actions on Existing settings. Use the
+     city credential separately to pre-stage `3d-viewer/data/` under
+     `s3://city-models/hk/hong-kong/data/` without deletion. Skip the dual
+     publish.
+
+   Point the staging gateway at the city destination, independently confirm
+   its bucket binding and prefix, then run
    `python3 .github/scripts/sandbox_assets.py verify --origin https://STAGING_HOST`.
-   This makes public GETs and checks every file against the checkout by
-   SHA-256 and CORS. Verify the gateway's bucket binding separately. Matching
-   bytes alone cannot distinguish an old origin or a cache hit.
-3. Switch the gateway, run the default verification again, and check a fresh
-   viewer load and offline reload. Remove `R2_BUCKET`, dispatch on main and
-   verify only the city destination was written. Drain queued legacy runs,
-   check external clients and retire old grants before retiring storage.
-4. For rollback while the old bucket is available, restore legacy write access
-   and the existing or staging settings, republish on main, verify the old
-   route with the same checks, and point the gateway back. Keep the original
-   bucket intact until all dependent clients and rollback requirements clear.
+   This checks SHA-256 and exactly one valid CORS origin field for every
+   file. Matching bytes alone cannot distinguish an old origin or a cache hit.
+4. Apply the Cut over settings, including removing `R2_BUCKET`. Keep dispatches
+   paused while switching to the city credential if needed. Confirm again that
+   no legacy run is queued or running on any ref and no external writer remains.
+   Recheck the rollback inventory and restore any missing objects from the
+   verified copy before proceeding. Dispatch on main and confirm only the city
+   destination was written. Changing variables alone never starts a run.
+5. Switch the public gateway, verify the binding, rerun the default HTTP check
+   and test a fresh viewer load and offline reload. Resume data changes after
+   success. Retire obsolete grants and keep the legacy bucket and rollback
+   copy until all clients have migrated and the rollback window has closed.
+6. For rollback, pause changes and dispatches, drain all writers again and
+   compare the legacy bucket with the rollback inventory. Restore missing or
+   changed objects from the verified copy, including files absent from main.
+   Restore the legacy credential and Existing settings while keeping old
+   branch dispatches paused. Republish the intended main revision as needed,
+   verify the legacy route through staging, then point the gateway back and
+   repeat the default HTTP and viewer checks.
