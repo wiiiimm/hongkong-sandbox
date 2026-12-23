@@ -91,6 +91,17 @@ try{
   },null,{timeout:360000});
   const {stream,models,place:arrived}=await page.evaluate(()=>window.__city.state);
   assert.equal(arrived,place);
+  assert.equal(models.nearbyOnly,true);
+  assert.ok(stream.wanted<=(models.profile==='mobile'?12:24));
+  assert.ok(models.skyline<=(models.profile==='mobile'?256:512));
+  await page.locator('#progress-open').click();
+  const near=page.locator('#model-nearby');
+  assert.equal(await near.isChecked(),true);
+  await near.uncheck();
+  assert.equal(await page.evaluate(()=>window.__city.state.models.nearbyOnly),false);
+  await near.check();
+  assert.equal(await page.evaluate(()=>window.__city.state.models.nearbyOnly),true);
+  await page.locator('#progress-close').click();
   assert.ok(stream.forms>0&&stream.wanted>0&&stream.loaded===stream.wanted);
   assert.deepEqual([...errors,...stream.errors,...models.errors],[]);
   if(mobile)assert.equal(models.profile,'mobile');

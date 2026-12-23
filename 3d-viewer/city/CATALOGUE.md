@@ -38,3 +38,11 @@ For the browser tests above, use the catalogue URL in the build, never the stora
 ### Cold-load measurement
 
 The local HTTPS rehearsal of `dbff9832a7d6-v1` requested all 500 terrain patches on startup at both 1200 and 390 CSS pixels. They account for 783,299,134 bytes of uncompressed JSON before bridge, tile and model requests. This is a sum of file sizes, not a measured internet transfer or a hardware performance benchmark. To reproduce, sum the inventory byte counts for the URLs in `manifest.terrainPatches`. The viewer currently waits for all of these in `init`. Before a broad rollout, check real transfer sizes and memory on target devices. Any later changes to terrain loading must keep rendering, sampling, collision and building support aligned.
+
+## Progressive demo
+
+Open City and choose **Model progress → Nearby detail only**. The switch starts on. A visible building needs enough screen coverage and a camera distance within 300 m on mobile or 500 m on desktop. The planner measures from the closest point of its bounds. Clearing the switch keeps screen and memory limits while allowing farther detail. Base only stops detail downloads. Selection, collision safety and supporting assemblies take priority. Manual background preparation is an independent opt-in byte cache.
+
+On the regular camera pass the viewer keeps a 500 m safety ring around the movement focus. It fills up to 12 mobile or 24 desktop tile slots using visible neighbours. It keeps six additional cache slots for reversals. Distant tall structures can appear as approximate boxes from already loaded catalogue bounds in one instanced draw (up to 256 mobile or 512 desktop). These silhouettes have no collision or picking and disappear under loaded base tiles. The skyline is partial where the release lacks bounds. It does not fetch distant tile geometry to fill gaps.
+
+Compare the same camera path with the checkbox on and off. Inspect `window.__city.state.stream` and `window.__city.state.models` for loaded tiles, detail bytes, draw counts and skyline instances. Run `node --test city/tests/{view-policy,distant-skyline,official-models}.test.js` and the two-viewport browser check above. The renderer-independent policy is also distributed in the city-models `city-model-viewer` skill.

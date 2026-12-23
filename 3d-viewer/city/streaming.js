@@ -1,3 +1,4 @@
+import {planBaseTiles} from './view-policy.js';
 import {fetchCityData} from './city-catalogue.js';
 import {reviewedOsmApronFormMatches} from './official-model-reviewed-osm-apron.js';
 import {reviewedOsmRoofFormMatches} from './official-model-reviewed-osm-roof.js';
@@ -17,11 +18,16 @@ export function disposeGroup(group){
  for(const g of geometries)g.dispose();for(const m of materials)m.dispose();
 }
 export class CityStreaming {
- constructor({manifest,terrain,sampler,scene,onChange,activity,inspection}){
+ constructor({manifest,terrain,sampler,scene,onChange,activity,inspection,viewProfile}){
+  this.viewProfile=viewProfile;
+  this.tileLimit=viewProfile==='mobile'?12:24;
+  this.tileFrustum=new THREE.Frustum();
+  this.tileMatrix=new THREE.Matrix4();
+  this.tileBox=new THREE.Box3();
   Object.assign(this,{manifest,terrain,sampler,scene,onChange,activity,inspection});this.basicFallbackProtections=prepareBasicFallbackProtections(manifest.basicFallbackProtections);this.meta=new Map(manifest.tiles.map(t=>[t.id,t]));
   this.buildings=new THREE.Group();this.roads=new THREE.Group();this.trees=new THREE.Group();scene.add(this.buildings,this.roads,this.trees);
   this.lighting={night:{value:0},activity:{value:new Float32Array(cityLighting(15).activity.slice(0,4))},retail:{value:cityLighting(15).activity[4]},elapsed:{value:0},shimmer:{value:1}};this.surfaceMask=null;this.bridgeRoadIds=new Set();this.infrastructureBuildingUids=new Set();this.infrastructureRoadClips=new Map();this.infrastructureErrors=new Map();this.detailedModels=new Map();this.night=this.lighting.night;this.focus=[0,420];this.detailRadius=2200;this.revision=0;
-  this.cache=new TileCache({abortOnPause:false,limit:30,concurrency:2,load:(id,signal)=>this.load(id,signal),dispose:entry=>{for(const g of [entry.buildings.group,entry.roads,entry.nature.group])disposeGroup(g);},onChange:()=>{this.revision++;this.sync();this.suppressInfrastructureBuildings(this.infrastructureBuildingUids).catch(()=>{});this.onChange?.();}});
+  this.cache=new TileCache({abortOnPause:false,limit:this.tileLimit+6,concurrency:2,load:(id,signal)=>this.load(id,signal),dispose:entry=>{for(const g of [entry.buildings.group,entry.roads,entry.nature.group])disposeGroup(g);},onChange:()=>{this.revision++;this.sync();this.suppressInfrastructureBuildings(this.infrastructureBuildingUids).catch(()=>{});this.onChange?.();}});
  }
  async load(id,signal){
   const read=async(url,label)=>{const response=await fetchCityData(url,{signal});if(!response.ok)throw new Error(`${label} ${id}: HTTP ${response.status}`);return response.json();};
@@ -217,8 +223,27 @@ export class CityStreaming {
   for(const detail of this.detailedModels.values()){detail.group.visible=detail.active&&detail.streamingVisible!==false&&wanted.has(detail.record.tile)&&this.cache.entries.has(detail.record.tile);for(const mesh of detail.meshes||[])mesh.castShadow=detail.group.visible&&distanceToBounds(...this.focus,[detail.bounds.min.x,detail.bounds.min.z,detail.bounds.max.x,detail.bounds.max.z])<=this.detailRadius;}
   retainVisibleNativeSupports(this.detailedModels);
  }
- plan(x,z,radius=3200){
-  this.focus=[x,z];const ids=nearbyTiles(this.manifest.tiles,x,z,radius,24);
+ plan(x,z,radius=3200,camera=null){
+  this.focus=[x,z];
+  let ids;
+  if(!camera){
+   // A preset can arrive before the new camera pose is known. Load the safety ring first.
+   ids=nearbyTiles(this.manifest.tiles,x,z,this.viewProfile?Math.min(500,radius):radius,this.tileLimit);
+  }else{
+   camera.updateMatrixWorld(true);
+   this.tileFrustum.setFromProjectionMatrix(this.tileMatrix.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse));
+   const rows=[];
+   for(const {id,bounds,centre} of this.manifest.tiles){
+    const distance=distanceToBounds(x,z,bounds);
+    if(distance>Math.max(500,radius))continue;
+    // Conservative HKPD envelope includes peaks and roofs. Mesh culling is more precise.
+    this.tileBox.min.set(bounds[0],-100,bounds[1]);
+    this.tileBox.max.set(bounds[2],1500,bounds[3]);
+    rows.push({id,distance,visible:this.tileFrustum.intersectsBox(this.tileBox),
+     resident:this.cache.entries.has(id),centreDistance:Math.hypot(centre[0]-x,centre[1]-z)});
+   }
+   ids=planBaseTiles(rows,{radius,limit:this.tileLimit});
+  }
   if(ids.join('|')!==this.cache.wanted.join('|'))this.cache.plan(ids);else this.sync();return ids;
  }
  setLoadingPaused(paused){this.cache.setPaused(paused);}
