@@ -1,23 +1,24 @@
+import {cityDataURL,fetchCityData,openCityCatalogue,releasedOriginalCount} from './city-catalogue.js';
 import {observeCanvasViewport,canvasDimensions} from './canvas-viewport.js';
 import {streamingMetrics as metrics} from './streaming-metrics.js';
 import {bindBuildingProgress} from './building-progress.js?v=20261006-progress-http1';
 import * as THREE from '../vendor/three.module.js';
 import {OrbitControls} from '../vendor/OrbitControls.js';
-import {makeTerrainSampler} from './geo.js?v=20261010-finite1';
-import {makeTerrain,makeWater,makeFerries,extrudeBuilding} from './world.js?v=20261010-finite1';
+import {TerrainStream} from './terrain-stream.js';
+import {makeWater,makeFerries,extrudeBuilding} from './world.js?v=20261223-terrain1';
 import {Navigation} from './navigation.js';
 import {AIRCRAFT} from './aircraft.js';
 import {createAircraftPicker} from './aircraft-picker.js';
-import {CityStreaming} from './streaming.js?v=20261029-reviewed-osm-roof1';
+import {CityStreaming} from './streaming.js?v=20261223-terrain1';
 import {MeshInspection,bindMeshInspection} from './mesh-inspection.js';
-import {RegionalDetail} from './regional.js';
+import {RegionalDetail} from './regional.js?v=20261223-terrain1';
 import {BridgeLayer} from './bridges.js';
 import {BridgeCables} from './bridge-cables.js';
 import {ModelReveal} from './model-reveal.js?v=20260913-reveal1';
-import {OfficialModelLayer} from './official-models.js?v=20261029-reviewed-osm-roof1';
+import {OfficialModelLayer} from './official-models.js?v=20261223-view1';
 import {ModelPreloader} from './model-preloader.js?v=20260913-preload1';
 import {MODEL_QUALITY_LEVELS,MODEL_QUALITY_LABELS} from './model-variants.js?v=20261011-model-quality1';
-import {ReviewSections} from './review-sections.js';
+import {ReviewSections} from './review-sections.js?v=20261217-catalogue2';
 import {describeBuilding} from './building-geometry.js';
 import {regionalPlaceMatches} from './regional-data.js';
 import {PLACES,REGIONS,closestPlace} from './places.js';
@@ -152,7 +153,7 @@ async function visitBuilding(b){
  if(stargazer.active)setStargazing(false);
  const token=++travel;++modeRequest;pendingModeRequest=0;loadingTravel=true;if(nav.mode!=='orbit')nav.setMode('orbit',b.centre);updatePlace(closestPlace(...b.centre));closeSelection();
  regionalDetail.plan(...b.centre);const radius=Math.max(100,b.height*2.1);transition([b.centre[0]+radius*.75,b.base+b.height+radius*.5,b.centre[1]-radius],[b.centre[0],b.base+b.height*.45,b.centre[1]],1.2);
- try{const full=await stream.getBuilding(b.tile,b.uid);if(token===travel){selectBuilding(full);stream.plan(...b.centre,3200);}}
+ try{const full=await stream.getBuilding(b.tile,b.uid);if(token===travel){selectBuilding(full);stream.plan(...b.centre,3200,camera);}}
  catch(error){if(error.name!=='AbortError')toast('This building could not load. Retry the city download.');}
  finally{if(token===travel){loadingTravel=false;updateStreamStatus();}}
 }
@@ -271,7 +272,7 @@ function bindUI(){
  for(const key of ['buildings','roads','trees','labels','surfaces','bridges'])$(`layer-${key}`).addEventListener('change',e=>{if(key==='labels')$('labels').hidden=!e.target.checked;else layers[key].visible=e.target.checked;if(key==='bridges')cableLayer.group.visible=e.target.checked;if((key==='buildings'||key==='bridges')&&!e.target.checked)closeSelection();$('layer-count').textContent=`${document.querySelectorAll('.layers input:checked').length} LAYERS`;});
  const syncShimmer=()=>{stream.lighting.shimmer.value=!reduced&&$('light-shimmer').checked?1:0;$('light-shimmer').disabled=reduced;};
  $('light-shimmer').checked=!reduced;$('light-shimmer').addEventListener('change',syncShimmer);syncShimmer();
- motionPreference.addEventListener('change',e=>{reduced=e.matches;syncShimmer();});$('stream-retry').addEventListener('click',()=>{stream.cache.retry();regionalDetail.retry();bridgeLayer.retry().then(ok=>{if(ok)syncSourceReplacements();});cableLayer.retry();officialModels.retry();if(modelPreloader.stats.errors)void startModelPreload();syncSourceReplacements();});
+ motionPreference.addEventListener('change',e=>{reduced=e.matches;syncShimmer();});$('stream-retry').addEventListener('click',()=>{stream.retry();regionalDetail.retry();bridgeLayer.retry().then(ok=>{if(ok)syncSourceReplacements();});cableLayer.retry();officialModels.retry();if(modelPreloader.stats.errors)void startModelPreload();syncSourceReplacements();});
  $('model-preload').addEventListener('click',()=>{if(modelPreloadRequested||modelPreloader.stats.active)stopModelPreload();else void startModelPreload();});
  $('model-preload-stop').addEventListener('click',stopModelPreload);
  document.addEventListener('visibilitychange',()=>modelPreloader.setPaused(document.hidden));
@@ -303,15 +304,16 @@ function bindUI(){
  $('model-quality').addEventListener('input',()=>{$('model-quality-auto').checked=false;qualityLabel();clearTimeout(qualityTimer);if($('model-quality').value==='0')applyQuality();else qualityTimer=setTimeout(applyQuality,250);});
  $('model-quality').addEventListener('change',applyQuality);
  $('model-quality-auto').addEventListener('change',()=>{qualityLabel();applyQuality();});
+ $('model-nearby').addEventListener('change',()=>officialModels.setNearbyOnly($('model-nearby').checked));
 }
-async function loadJSON(path){const r=await fetch(path);if(!r.ok)throw new Error(`${path}: HTTP ${r.status}`);return r.json();}
+async function loadJSON(path){const r=await fetchCityData(path);if(!r.ok)throw new Error(`${path}: HTTP ${r.status}`);return r.json();}
 async function backgroundSlot(){
  while(document.hidden||!viewportState.active||interacting||loadingTravel||pendingModeRequest||tween||officialModels.stats.pending&&!modelPreloadRequested)await new Promise(resolve=>setTimeout(resolve,250));
  await new Promise(resolve=>globalThis.requestIdleCallback?requestIdleCallback(resolve,{timeout:500}):setTimeout(resolve,16));
 }
 async function loadBackgroundData(){
  const urls=manifest.officialModelCatalogues||[];backgroundCataloguesRemaining=urls.length;updateStreamStatus();
- for(const url of urls){await backgroundSlot();await officialModels.loadCatalogue(url);backgroundCataloguesRemaining--;updateStreamStatus();}
+ for(const url of urls){await backgroundSlot();await officialModels.loadCatalogue(cityDataURL(url));backgroundCataloguesRemaining--;updateStreamStatus();}
  await backgroundSlot();loadJSON(manifest.overview).then(data=>{overview=data;}).catch(()=>{});
 }
 function ensureBackgroundData(){return backgroundDataPromise??=loadBackgroundData();}
@@ -326,15 +328,21 @@ async function init(){
  scene=new THREE.Scene();scene.background=new THREE.Color('#d9e3d5');scene.fog=new THREE.Fog('#d9e3d5',8000,36000);camera=new THREE.PerspectiveCamera(44,innerWidth/innerHeight,.5,100000);renderer.domElement.style.width='100%';renderer.domElement.style.height='100%';observeCanvasViewport($('viewport'),applyViewport);
  controls=new OrbitControls(camera,renderer.domElement);controls.enableDamping=true;controls.dampingFactor=.07;controls.minDistance=12;controls.maxDistance=65000;controls.maxPolarAngle=Math.PI*.475;controls.screenSpacePanning=false;
  ambient=new THREE.HemisphereLight('#e8f0e6','#6c806a',1.9);scene.add(ambient);sun=new THREE.DirectionalLight('#fff7df',3);sun.castShadow=true;sun.shadow.mapSize.set(2048,2048);Object.assign(sun.shadow.camera,{left:-2200,right:2200,top:2200,bottom:-2200,near:10,far:12000});sun.shadow.bias=-.00007;sun.shadow.normalBias=1.2;sun.shadow.radius=2;scene.add(sun,sun.target);
- const [m,data]=await Promise.all([loadJSON('city/data/manifest.json'),loadJSON('city/data/terrain.json')]);manifest=m;void bindBuildingProgress(manifest);
- const [activity,patches]=await Promise.all([manifest.activityTiles?{buildings:{}}:loadJSON('city/data/activity.json'),Promise.all((manifest.terrainPatches||[]).map(p=>loadJSON(p.url)))]);data.patches=patches;sampler=makeTerrainSampler(data);terrain=makeTerrain(data);terrain.userData.data=data;scene.add(terrain);meshInspection.register(terrain,'terrain');water=makeWater();water.attachShoreline(terrain);scene.add(water.mesh);
- stream=new CityStreaming({manifest,terrain:data,sampler,scene,activity,onChange:updateStreamStatus,inspection:meshInspection});ferries=makeFerries();ferries.update(0);scene.add(ferries.group);
+ const remote=await openCityCatalogue(document.querySelector('meta[name=city-catalogue]'));
+ const [m,data]=await Promise.all([remote??loadJSON('city/data/manifest.json'),loadJSON('city/data/terrain.json')]);manifest=m;void bindBuildingProgress(manifest,{fetcher:fetchCityData,originalCount:releasedOriginalCount()});
+ const activity=manifest.activityTiles?{buildings:{}}:await loadJSON('city/data/activity.json');
+ const modelProfile=!matchMedia('(pointer: coarse)').matches&&$('viewport').clientWidth>760&&(navigator.deviceMemory??0)>=8&&(navigator.hardwareConcurrency??0)>=8?'desktop':'mobile';
+ water=makeWater();
+ const patches=new TerrainStream({data,manifest,water,inspection:meshInspection,profile:modelProfile});
+ terrain=patches.root;sampler=patches.sampler;scene.add(terrain,water.mesh);
+ stream=new CityStreaming({patches,viewProfile:modelProfile,manifest,terrain:data,sampler,scene,activity,onChange:updateStreamStatus,inspection:meshInspection});ferries=makeFerries();ferries.update(0);scene.add(ferries.group);
  let maskedSurfaces=0;regionalDetail=new RegionalDetail({scene,sampler,onChange:()=>{if(regionalDetail&&regionalDetail.surfaceCount!==maskedSurfaces){maskedSurfaces=regionalDetail.surfaceCount;stream.setSurfaceExclusions(regionalDetail.mappedSurfaces);}updateStreamStatus();}});
+ patches.onSurfaceChange=bounds=>regionalDetail.invalidateTerrain(bounds);
  bridgeLayer=new BridgeLayer({scene,sampler,onChange:updateStreamStatus,inspection:meshInspection});
- cableLayer=new BridgeCables({scene,onChange:updateStreamStatus,inspection:meshInspection});
+ cableLayer=new BridgeCables({scene,fetchImpl:fetchCityData,onChange:updateStreamStatus,inspection:meshInspection});
  modelReveal=new ModelReveal(renderer.domElement);
- const modelProfile=!matchMedia('(pointer: coarse)').matches&&innerWidth>760&&(navigator.deviceMemory??0)>=8&&(navigator.hardwareConcurrency??0)>=8?'desktop':'mobile';
- officialModels=new OfficialModelLayer({stream,onReveal:entry=>{if(!reduced&&!interacting)modelReveal.start(entry);},profile:modelProfile,onChange:updateOfficialModels});
+
+ officialModels=new OfficialModelLayer({stream,nearbyOnly:$('model-nearby').checked,skyline:true,onReveal:entry=>{if(!reduced&&!interacting)modelReveal.start(entry);},profile:modelProfile,onChange:updateOfficialModels});
  sectionReview=new ReviewSections({scene,sampler,onVisit:visitReviewSection,onSelect:()=>{closeSelection();controlSheet.open('places');$('section-review').scrollIntoView({block:'start'});}});
  nav=new Navigation({camera,controls,scene,canvas:renderer.domElement,sampler,index:stream,surfaces:bridgeLayer.surfaces,toast,onMode,waterLevel:()=>water.state.restingLevelHKPD,waterSurface:()=>water.state.renderedLevelHKPD});
  modelPreloader=new ModelPreloader({byteCache:officialModels.byteCache,getDirection:()=>nav.mode==='fly'?[Math.sin(nav.heading),-Math.cos(nav.heading)]:null,getOrigin:()=>{const p=nav.mode==='orbit'?controls.target:nav.position;return[p.x,p.z];},onChange:updateStreamStatus});
@@ -351,9 +359,9 @@ async function init(){
  window.__city={metrics,get viewport(){return viewportState;},get ready(){return true;},get state(){return {inspection:meshInspection.state,controls:controlSheet.state,aircraftPicker:aircraftPicker.state,mode:stargazer.active?'star':nav.mode,position:nav.position.toArray(),camera:camera.position.toArray(),distance:nav.distance,speed:nav.speed,firstPerson:nav.firstPerson,aircraft:nav.aircraftState,time:environment.hour,timeLapse:environment.timeLapse,environment:environment.state,ferries:ferries.group.children.map(boat=>({waterline:boat.position.y+ferries.group.position.y})),stargazing:stargazer.state,lighting:{...lightState,uniformActivity:[...stream.lighting.activity.value,stream.lighting.retail.value],shimmer:stream.lighting.shimmer.value,elapsed:stream.lighting.elapsed.value,ambient:ambient.intensity},place,region,selectedId,selectedIndex,loadingTravel,pendingModeRequest,travelling:!!tween,stream:stream.stats,regional:regionalDetail.stats,bridges:bridgeLayer.stats,cables:cableLayer.stats,models:officialModels.stats,placeCount:Object.keys(PLACES).length,sections:sectionReview.state,layers:{sections:sectionReview.enabled,bridges:bridgeLayer.group.visible,surfaces:regionalDetail.group.visible,buildings:stream.buildings.visible,roads:stream.roads.visible,trees:stream.trees.visible,labels:!$('labels').hidden},render:{calls:renderer.info.render.calls,triangles:renderer.info.render.triangles},counts:manifest.counts,trees:stream.stats.trees,actorHeight:new THREE.Box3().setFromObject(nav.walker).getSize(new THREE.Vector3()).y,collision:!!nav.collides(nav.position.x,nav.position.z,nav.position.y,nav.position.y+1.8,.5,nav.mode==='walk'),movementReady:stream.readyAt(nav.position.x,nav.position.z,350),tiles:[...stream.cache.entries.keys()]};}};
  startTime=performance.now();requestAnimationFrame(animate);const initial=new URLSearchParams(location.search).get('district');goPlace(Object.hasOwn(PLACES,initial)?initial:'central',false);
  // Regional surfaces and search are independent of building/terrain readiness.
- for(const name of ['islands','urban','nt'])regionalDetail.load(`city/data/regional/${name}.json`);
- for(const url of ['city/data/bridges.json',...(manifest.bridgeModels||[])])bridgeLayer.load(url).then(ok=>{if(ok)syncSourceReplacements();});
- for(const url of manifest.bridgeCables||[])cableLayer.load(url);
+ for(const name of ['islands','urban','nt'])regionalDetail.load(cityDataURL(`city/data/regional/${name}.json`));
+ for(const url of ['city/data/bridges.json',...(manifest.bridgeModels||[])])bridgeLayer.load(cityDataURL(url)).then(ok=>{if(ok)syncSourceReplacements();});
+ for(const url of manifest.bridgeCables||[])cableLayer.load(cityDataURL(url));
  // Large search/overview indexes and detailed-model catalogues are optional.
  // Start them only after the usable neighbourhood is ready; search loads its
  // own catalogue on demand.
@@ -368,7 +376,7 @@ function animate(now){
  if(now-lastInspection>600){meshInspection.plan(focus);lastInspection=now;}
  // A preset arrival already requests its destination. Do not replace that request
  // with intermediate camera positions while the transition crosses the harbour.
- if(!paused&&now-lastStream>600&&!loadingTravel&&!pendingModeRequest&&!tween){stream.plan(focus.x,focus.z,nav.mode==='orbit'?Math.min(6000,Math.max(2600,camera.position.distanceTo(focus))):3200);regionalDetail.plan(focus.x,focus.z,nav.mode==='orbit'?Math.min(5000,Math.max(2600,camera.position.distanceTo(focus))):3200);bridgeLayer.plan(focus.x,focus.z,3000,camera.position);cableLayer.plan(focus.x,focus.z,3000,bridgeLayer.surfaces.models.keys());lastStream=now;}
+ if(!paused&&now-lastStream>600&&!loadingTravel&&!pendingModeRequest&&!tween){stream.plan(focus.x,focus.z,nav.mode==='orbit'?Math.min(6000,Math.max(2600,camera.position.distanceTo(focus))):3200,camera);regionalDetail.plan(focus.x,focus.z,nav.mode==='orbit'?Math.min(5000,Math.max(2600,camera.position.distanceTo(focus))):3200);bridgeLayer.plan(focus.x,focus.z,3000,camera.position);cableLayer.plan(focus.x,focus.z,3000,bridgeLayer.surfaces.models.keys());lastStream=now;}
  if(stargazer.active)stargazer.update();else if(nav.mode==='orbit'){controls.update();const ground=Math.max(sampler.height(camera.position.x,camera.position.z),water.state.renderedLevelHKPD);if(camera.position.y<ground+2)camera.position.y=ground+2;}else if(!paused&&!aircraftPicker.state.open&&stream.readyAt(nav.position.x,nav.position.z,350))nav.update(dt);
  if(!paused){const baseReady=!stream.stats.pending&&!loadingTravel&&!pendingModeRequest&&!tween,allowNewLoads=baseReady&&!interacting&&now>=modelResumeAt;officialModels.setLoadingPaused?.(!allowNewLoads);officialModels.plan(camera,{viewportWidth:viewportState.width,viewportHeight:viewportState.height,selectedUid:selectedId,collisionPosition:nav.mode==='orbit'?null:nav.position,allowNewLoads});modelPreloader.setPaused(!allowNewLoads||officialModels.stats.pending>0);}else{officialModels.setLoadingPaused(true);modelPreloader.setPaused(true);}
  environment.update(dt,{now,paused,reducedMotion:reduced,stargazing:stargazer.active,position:focus});

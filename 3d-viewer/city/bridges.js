@@ -1,3 +1,4 @@
+import {fetchCityData} from './city-catalogue.js';
 import * as THREE from '../vendor/three.module.js';
 import {prepareBridges} from './bridge-data.js';
 import {prepareInfrastructure,InfrastructureSurfaces,isOfficialInfrastructure} from './infrastructure-data.js';
@@ -137,7 +138,7 @@ export class BridgeLayer {
   const promise=Promise.resolve().then(async()=>{
    try{
     if(this.closed)return false;
-    const response=await fetch(url,{signal:controller.signal});
+    const response=await fetchCityData(url,{signal:controller.signal});
     if(!response.ok)throw new Error(`HTTP ${response.status}`);
     const data=await response.json();
     if(this.closed||controller.signal.aborted)return false;

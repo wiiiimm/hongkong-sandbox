@@ -1,3 +1,4 @@
+import {modelAssetURL} from './city-catalogue.js';
 import {sha256Hex} from './sha256.js';
 export const MODEL_QUALITY_LEVELS=Object.freeze(['base','lightweight','balanced','high','original']);
 export const MODEL_QUALITY_LABELS=Object.freeze(['Base only','Lightweight','Balanced','High','Original']);
@@ -21,9 +22,8 @@ export async function attachModelVariants(entries,catalogue,url){
    const bounds=v.worldBounds;
    if(!Array.isArray(bounds)||bounds.length!==2||!bounds.every(p=>Array.isArray(p)&&p.length===3&&p.every(Number.isFinite))||bounds[0].some((n,j)=>n>=bounds[1][j])||!Number.isFinite(v.maxPositionErrorMetres)||v.maxPositionErrorMetres<0||bounds.flat().some((n,j)=>Math.abs(n-source.worldBounds.flat()[j])>v.maxPositionErrorMetres+.002))continue;
    if(v.tier==='original'&&(v.lossy!==false||v.maxPositionErrorMetres!==0||v.collisionPolicy!=='source-equivalent'||v.triangles!==source.triangles))continue;
-   let assetURL;try{assetURL=new URL(v.asset,url);if(assetURL.origin!==new URL(url).origin||!['http:','https:'].includes(assetURL.protocol)||assetURL.username||assetURL.password)continue;}catch{continue;}
-   assetURL.searchParams.set('v',v.sha256);seen.add(v.variantId);
-   variants.push({...source,asset:v.asset,assetURL:assetURL.href,sha256:v.sha256,bytes:v.bytes,glbBytes:v.glbBytes,decodedGeometryBytes:v.decodedGeometryBytes,triangles:v.triangles,indexedVertices:v.indexedVertices,worldBounds:bounds,
+   let assetURL;try{assetURL=modelAssetURL(v,url);}catch{continue;}seen.add(v.variantId);
+   variants.push({...source,asset:v.asset,assetURL,sha256:v.sha256,bytes:v.bytes,glbBytes:v.glbBytes,decodedGeometryBytes:v.decodedGeometryBytes,triangles:v.triangles,indexedVertices:v.indexedVertices,worldBounds:bounds,
     variantId:v.variantId,revisionId:v.revisionId,recipeSha256:v.recipeSha256,sourceSha256:source.sha256,sourceMetadataSha256:binding,codec:v.codec,tier:v.tier,minPixels:v.minPixels,maxPixels:v.maxPixels,collisionPolicy:v.collisionPolicy});
   }
   return {...source,variants};

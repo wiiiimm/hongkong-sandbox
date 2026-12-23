@@ -445,3 +445,26 @@ test('a failed independent original retains real BASIC geometry under its review
  assert.equal(f.stream.detailedModels.get(parentUid)?.active,true);assert.equal(hasBasic(f.meta.uid),true);
  assert.equal(parentMeta.publicationApproved,false);
 });
+
+test('nearby mode keeps a distant but large visible model on base, then restores detail on demand',async t=>{
+ const f=fixture();let requests=0;
+ t.mock.method(globalThis,'fetch',async url=>url==='tile'?response(f.data):modelRequest(url)?(requests++,new Response(f.compressed)):response(f.catalogue));
+ await sourceReady(f);
+ const layer=new OfficialModelLayer({stream:f.stream,nearbyOnly:true,skyline:true});
+ t.after(async()=>{await layer.dispose();f.stream.cache.close();});
+ await layer.loadCatalogue('http://localhost/catalogue.json');
+ const c=camera();c.position.z=500;c.lookAt(5,7,5);c.fov=12;c.updateProjectionMatrix();
+ layer.plan(c,{force:true,viewportHeight:900});
+ assert.equal(requests,0);assert.deepEqual(layer.cache.wanted,[]);
+ layer.setNearbyOnly(false);
+ await layer.cache.waitFor([f.meta.uid]);
+ assert.equal(requests,1);
+ layer.setNearbyOnly(true);
+ layer.plan(c,{force:true,now:performance.now()+2500});
+ await Promise.all(layer.activating.values());
+ assert.equal(layer.drawWanted.has(f.meta.uid),false);
+ assert.ok(f.stream.cache.entries.get('0_0').buildings.group.children.length);
+ c.position.z=110;c.lookAt(5,7,5);layer.plan(c,{force:true});
+ await Promise.all(layer.activating.values());
+ assert.ok(layer.drawWanted.has(f.meta.uid));assert.equal(requests,1);
+});

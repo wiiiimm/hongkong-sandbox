@@ -1,3 +1,4 @@
+import {fetchCityData} from './city-catalogue.js';
 import * as THREE from '../vendor/three.module.js';
 import {SURFACE_STYLES,surfaceBounds,validateRegionalPackage} from './regional-data.js';
 import {distanceToBounds} from './tile-cache.js';
@@ -40,7 +41,7 @@ export class RegionalDetail {
   this.pending++;this.errors.delete(url);this.onChange();
   const request=(async()=>{
    try{
-    const response=await fetch(url,{signal:controller.signal});if(!response.ok)throw new Error(`HTTP ${response.status}`);
+    const response=await fetchCityData(url,{signal:controller.signal});if(!response.ok)throw new Error(`HTTP ${response.status}`);
     const data=validateRegionalPackage(await response.json());
     if(this.disposed)return;
     for(const surface of data.surfaces){
@@ -73,6 +74,14 @@ export class RegionalDetail {
   }
   if(boundaries.length){const geometry=new THREE.BufferGeometry();geometry.setAttribute('position',new THREE.Float32BufferAttribute(boundaries,3));group.add(new THREE.LineSegments(geometry,this.boundaryMaterial));}
   group.userData.surfaces=tile.surfaces.length;this.group.add(group);this.cache.set(key,group);
+ }
+ // Discard only draped surfaces intersecting a changed patch. The next
+ // regular plan rebuilds them once, even if several patches arrive together.
+ invalidateTerrain(bounds){
+  for(const key of this.cache.keys()){
+   const [x,z,X,Z]=this.tiles.get(key).bounds;
+   if(bounds.some(([a,b,A,B])=>x<=A&&X>=a&&z<=B&&Z>=b))this.disposeTile(key);
+  }
  }
  plan(x,z,radius=3000){
   if(this.disposed)return;

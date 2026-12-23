@@ -1,3 +1,5 @@
+import {planBaseTiles} from './view-policy.js';
+import {fetchCityData} from './city-catalogue.js';
 import {reviewedOsmApronFormMatches} from './official-model-reviewed-osm-apron.js';
 import {reviewedOsmRoofFormMatches} from './official-model-reviewed-osm-roof.js';
 import {activationGroupMembers} from './model-activation-groups.js';
@@ -16,14 +18,21 @@ export function disposeGroup(group){
  for(const g of geometries)g.dispose();for(const m of materials)m.dispose();
 }
 export class CityStreaming {
- constructor({manifest,terrain,sampler,scene,onChange,activity,inspection}){
+ constructor({manifest,terrain,sampler,scene,onChange,activity,inspection,viewProfile,patches}){
+  this.viewProfile=viewProfile;
+  this.patches=patches;
+  if(patches)patches.onChange=()=>{this.revision++;this.sync();this.onChange?.();};
+  this.tileLimit=viewProfile==='mobile'?12:24;
+  this.tileFrustum=new THREE.Frustum();
+  this.tileMatrix=new THREE.Matrix4();
+  this.tileBox=new THREE.Box3();
   Object.assign(this,{manifest,terrain,sampler,scene,onChange,activity,inspection});this.basicFallbackProtections=prepareBasicFallbackProtections(manifest.basicFallbackProtections);this.meta=new Map(manifest.tiles.map(t=>[t.id,t]));
   this.buildings=new THREE.Group();this.roads=new THREE.Group();this.trees=new THREE.Group();scene.add(this.buildings,this.roads,this.trees);
   this.lighting={night:{value:0},activity:{value:new Float32Array(cityLighting(15).activity.slice(0,4))},retail:{value:cityLighting(15).activity[4]},elapsed:{value:0},shimmer:{value:1}};this.surfaceMask=null;this.bridgeRoadIds=new Set();this.infrastructureBuildingUids=new Set();this.infrastructureRoadClips=new Map();this.infrastructureErrors=new Map();this.detailedModels=new Map();this.night=this.lighting.night;this.focus=[0,420];this.detailRadius=2200;this.revision=0;
-  this.cache=new TileCache({abortOnPause:false,limit:30,concurrency:2,load:(id,signal)=>this.load(id,signal),dispose:entry=>{for(const g of [entry.buildings.group,entry.roads,entry.nature.group])disposeGroup(g);},onChange:()=>{this.revision++;this.sync();this.suppressInfrastructureBuildings(this.infrastructureBuildingUids).catch(()=>{});this.onChange?.();}});
+  this.cache=new TileCache({abortOnPause:false,limit:this.tileLimit+6,concurrency:2,load:(id,signal)=>this.load(id,signal),dispose:entry=>{for(const g of [entry.buildings.group,entry.roads,entry.nature.group])disposeGroup(g);},onChange:()=>{this.revision++;this.sync();this.suppressInfrastructureBuildings(this.infrastructureBuildingUids).catch(()=>{});this.onChange?.();}});
  }
  async load(id,signal){
-  const read=async(url,label)=>{const response=await fetch(url,{signal});if(!response.ok)throw new Error(`${label} ${id}: HTTP ${response.status}`);return response.json();};
+  const read=async(url,label)=>{const response=await fetchCityData(url,{signal});if(!response.ok)throw new Error(`${label} ${id}: HTTP ${response.status}`);return response.json();};
   // Profiles must arrive before facade attributes are baked. Both requests share
   // the tile cancellation signal and the existing readiness/retry lifecycle.
   const [data,activity]=await Promise.all([read(this.meta.get(id).url,'City section'),this.manifest.activityTiles?read(`city/data/activity/${id}.json`,'City activity'):this.activity]);
@@ -35,6 +44,9 @@ export class CityStreaming {
    if(this.manifest.activityTiles&&(!entry||!Number.isInteger(entry.profile)||entry.profile<0||entry.profile>4||!Number.isFinite(entry.retailTop)||entry.retailTop<0))throw new Error(`Invalid city activity ${id} for ${b.uid}`);
    b.activity=entry;
   }
+  // Terrain must be sampled before roads, parks and trees are baked.
+  await this.patches?.waitFor([id]);
+  if(signal.aborted)throw new DOMException('Aborted','AbortError');
   const baked=await this.prepareBuildings(data,signal),{index,buildings}=baked;
   let roads,nature;
   try{
@@ -206,7 +218,7 @@ export class CityStreaming {
   for(const e of this.cache.entries.values())e.nature.applyMask((x,z,r)=>!!this.surfaceMask.collision(x,z,0,1000,r));
  }
  sync(){
-  const wanted=new Set(this.cache.wanted);
+  const wanted=new Set(this.cache.wanted.filter(id=>!this.patches||this.patches.ready(id)));
   for(const [id,e] of this.cache.entries){
    if(!e.buildings.group.parent){this.buildings.add(e.buildings.group);this.inspection?.register(e.buildings.group,'structures');this.roads.add(e.roads);this.trees.add(e.nature.group);}
    const visible=wanted.has(id),near=distanceToBounds(...this.focus,this.meta.get(id).bounds)<=this.detailRadius;
@@ -216,17 +228,46 @@ export class CityStreaming {
   for(const detail of this.detailedModels.values()){detail.group.visible=detail.active&&detail.streamingVisible!==false&&wanted.has(detail.record.tile)&&this.cache.entries.has(detail.record.tile);for(const mesh of detail.meshes||[])mesh.castShadow=detail.group.visible&&distanceToBounds(...this.focus,[detail.bounds.min.x,detail.bounds.min.z,detail.bounds.max.x,detail.bounds.max.z])<=this.detailRadius;}
   retainVisibleNativeSupports(this.detailedModels);
  }
- plan(x,z,radius=3200){
-  this.focus=[x,z];const ids=nearbyTiles(this.manifest.tiles,x,z,radius,24);
+ plan(x,z,radius=3200,camera=null){
+  this.focus=[x,z];
+  let ids;
+  if(!camera){
+   // A preset can arrive before the new camera pose is known. Load the safety ring first.
+   ids=nearbyTiles(this.manifest.tiles,x,z,this.viewProfile?Math.min(500,radius):radius,this.tileLimit);
+  }else{
+   camera.updateMatrixWorld(true);
+   this.tileFrustum.setFromProjectionMatrix(this.tileMatrix.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse));
+   const rows=[];
+   for(const {id,bounds,centre} of this.manifest.tiles){
+    const distance=distanceToBounds(x,z,bounds);
+    if(distance>Math.max(500,radius))continue;
+    // Conservative HKPD envelope includes peaks and roofs. Mesh culling is more precise.
+    this.tileBox.min.set(bounds[0],-100,bounds[1]);
+    this.tileBox.max.set(bounds[2],1500,bounds[3]);
+    rows.push({id,distance,visible:this.tileFrustum.intersectsBox(this.tileBox),
+     resident:this.cache.entries.has(id),centreDistance:Math.hypot(centre[0]-x,centre[1]-z)});
+   }
+   ids=planBaseTiles(rows,{radius,limit:this.tileLimit});
+  }
+  this.patches?.plan(ids,x,z);
   if(ids.join('|')!==this.cache.wanted.join('|'))this.cache.plan(ids);else this.sync();return ids;
  }
- setLoadingPaused(paused){this.cache.setPaused(paused);}
+ setLoadingPaused(paused){this.cache.setPaused(paused);this.patches?.cache.setPaused(paused);}
+ retry(){this.patches?.cache.retry();this.cache.retry();}
  required(x,z,r=35){return this.manifest.tiles.filter(t=>distanceToBounds(x,z,t.bounds)<=r).map(t=>t.id);}
- readyAt(x,z,r=35){return this.cache.ready(this.required(x,z,r));}
- async arrive(x,z,radius=3200){this.plan(x,z,radius);return this.cache.waitFor(this.required(x,z,500));}
+ readyAt(x,z,r=35){
+  const ids=this.required(x,z,r);
+  return this.cache.ready(ids)&&(!this.patches||(ids.every(id=>this.patches.ready(id))&&
+   this.patches.readyAt(x,z,r)));
+ }
+ async arrive(x,z,radius=3200){
+  this.plan(x,z,radius);
+  const ids=this.required(x,z,500);
+  await Promise.all([this.cache.waitFor(ids),this.patches?.waitFor(ids,x,z)]);
+ }
  async getBuilding(tile,uid){
   const meta=this.meta.get(tile);if(!meta)throw new Error('Unknown city section');
-  this.plan(...meta.centre,3200);await this.cache.waitFor([tile]);return this.getLoadedBuilding(uid);
+  this.plan(...meta.centre,3200);await Promise.all([this.cache.waitFor([tile]),this.patches?.waitFor([tile])]);return this.getLoadedBuilding(uid);
  }
  pickMeshes(ray){
   if(!this.buildings.visible)return [];
@@ -242,6 +283,14 @@ export class CityStreaming {
  }
  get stats(){
   let loaded=0,trees=0,suppressedBuildings=0;for(const id of this.cache.wanted){const e=this.cache.entries.get(id);if(e){loaded+=e.data.buildings.length;trees+=e.nature.count;suppressedBuildings+=e.suppressedBuildings||0;}}
-  return {wanted:this.cache.wanted.length,cached:this.cache.entries.size,loaded:this.cache.wanted.filter(id=>this.cache.entries.has(id)).length,pending:this.cache.wanted.filter(id=>!this.cache.entries.has(id)&&!this.cache.errors.has(id)).length,loadingPaused:this.cache.paused,errors:this.cache.wanted.filter(id=>this.cache.errors.has(id)),forms:loaded,trees,suppressedBuildings,detailedModels:[...this.detailedModels.values()].filter(d=>d.active).length,infrastructureErrors:[...this.infrastructureErrors.keys()]};
+  const terrain=this.patches?.stats;
+  const ready=id=>this.cache.entries.has(id)&&(!this.patches||this.patches.ready(id));
+  const errors=this.cache.wanted.filter(id=>this.cache.errors.has(id));
+  if(terrain)errors.push(...terrain.errors.map(id=>'terrain-'+id));
+  const pending=this.cache.wanted.filter(id=>!this.cache.entries.has(id)&&!this.cache.errors.has(id)).length;
+  return {terrain,wanted:this.cache.wanted.length,cached:this.cache.entries.size,
+   loaded:this.cache.wanted.filter(ready).length,pending:pending+(terrain?.pending||0),
+   loadingPaused:this.cache.paused,errors,forms:loaded,trees,suppressedBuildings,
+   detailedModels:[...this.detailedModels.values()].filter(d=>d.active).length,infrastructureErrors:[...this.infrastructureErrors.keys()]};
  }
 }

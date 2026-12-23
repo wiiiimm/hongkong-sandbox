@@ -1,3 +1,4 @@
+import {fetchCityData} from './city-catalogue.js';
 import * as THREE from '../vendor/three.module.js';
 import {prepareReviewSections,reviewCounts,REVIEW_GATES,REVIEW_LABELS,REVIEW_STATES,sectionAt} from './review-sections-data.js';
 const $=id=>document.getElementById(id);
@@ -19,7 +20,7 @@ export class ReviewSections {
  async load(){
   if(this.pending)return;this.pending=true;this.error=null;$('section-loading').textContent='Loading 132 review sections…';$('section-retry').hidden=true;
   try{
-   const read=async url=>{const r=await fetch(url);if(!r.ok)throw Error('Section data HTTP '+r.status);return r.json();};
+   const read=async url=>{const r=await fetchCityData(url);if(!r.ok)throw Error('Section data HTTP '+r.status);return r.json();};
    const [geometry,readiness]=await Promise.all([read('city/data/review-sections.json'),read('city/data/section-readiness.json')]);
    this.sections=prepareReviewSections(geometry,readiness);this.build();this.counts=reviewCounts(this.sections);this.updatedAt=readiness.updatedAt;this.boundaryVersion=geometry.boundaryVersion;
    const c=this.counts;$('section-summary').textContent=`${c.ready} ready · ${c.close} close to ready · ${c.reviewing} under review · ${c.base} base mapped`;

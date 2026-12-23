@@ -1,3 +1,4 @@
+import {fetchCityData} from './city-catalogue.js';
 import {streamingMetrics as metrics} from './streaming-metrics.js';
 /** Bounded compressed source cache. A camera change cannot cancel a shared download. */
 export class ModelByteCache {
@@ -45,7 +46,7 @@ export class ModelByteCache {
   }
  }
  async read({entry,fetcher,controller}){
-  const response=await fetcher(entry.assetURL,{signal:controller.signal,cache:'force-cache'});if(!response.ok)throw new Error('Official model HTTP '+response.status);
+  const response=await fetchCityData(entry.assetURL,{signal:controller.signal,cache:'force-cache'},fetcher);if(!response.ok)throw new Error('Official model HTTP '+response.status);
   const reader=response.body.getReader(),bytes=new Uint8Array(entry.bytes);let at=0;
   try{for(;;){const {value,done}=await reader.read();if(done)break;if(at+value.byteLength>bytes.byteLength)throw new Error('Model response exceeds declared byte count');bytes.set(value,at);at+=value.byteLength;}}
   catch(error){await reader.cancel().catch(()=>{});throw error;}finally{reader.releaseLock();}

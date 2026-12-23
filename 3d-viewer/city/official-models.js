@@ -1,3 +1,6 @@
+import {detailIsUseful} from './view-policy.js';
+import {DistantSkyline} from './distant-skyline.js';
+import {fetchCityData} from './city-catalogue.js';
 import {activationGroupMembers} from './model-activation-groups.js';
 import {AtomicModelGroups} from './model-group-lifecycle.js';
 import {ModelSpatialIndex,projectedBounds} from './model-spatial-index.js';
@@ -16,9 +19,12 @@ export const MODEL_PROFILES=Object.freeze({
 });
 /** Progressive exact-source detail; ordinary source outlines remain the fallback. */
 export class OfficialModelLayer{
- constructor({stream,profile='mobile',onChange=()=>{},onReveal=()=>{},loadAsset=loadOfficialModel,warmMs=10000}){
+ constructor({stream,profile='mobile',onChange=()=>{},onReveal=()=>{},loadAsset=loadOfficialModel,warmMs=10000,nearbyOnly=false,skyline=false}){
   if(!MODEL_PROFILES[profile])throw new Error('Unknown official model profile');
-  Object.assign(this,{stream,profile,onChange,onReveal,loadAsset,quality:'auto'});this.limits=MODEL_PROFILES[profile];this.warmMs=warmMs;this.byteCache=new ModelByteCache();this.lastUseful=new Map();this.smallSince=new Map();this.activating=new Map();this.activeControllers=new Map();this.changeTail=Promise.resolve();this.signature='';this.nextCheck=Infinity;this.index=null;this.dirty=true;this.drawWanted=new Set();this.drawCosts=new Map();this.selectedAssets=new Map();this.failedVariants=new Map();this.loadingAssets=new Map();this.qualityEpoch=0;this.matrix=new THREE.Matrix4();this.frustum=new THREE.Frustum();this.eye=new THREE.Vector3();this.models=new Map();this.catalogues=new Map();this.catalogueErrors=new Map();this.requests=new Map();this.retiring=new Map();this.releaseFailures=new Map();this.supportHolds=new Map();this.closed=false;this.lastCheck=-Infinity;this.lastPlan=-Infinity;this.lastCamera=null;this.lastOptions=null;
+  Object.assign(this,{stream,profile,onChange,onReveal,loadAsset,quality:'auto'});this.limits=MODEL_PROFILES[profile];this.warmMs=warmMs;
+  this.nearbyOnly=nearbyOnly;
+  this.skyline=skyline?new DistantSkyline(stream.buildings,profile==='mobile'?256:512):null;
+  this.byteCache=new ModelByteCache();this.lastUseful=new Map();this.smallSince=new Map();this.activating=new Map();this.activeControllers=new Map();this.changeTail=Promise.resolve();this.signature='';this.nextCheck=Infinity;this.index=null;this.dirty=true;this.drawWanted=new Set();this.drawCosts=new Map();this.selectedAssets=new Map();this.failedVariants=new Map();this.loadingAssets=new Map();this.qualityEpoch=0;this.matrix=new THREE.Matrix4();this.frustum=new THREE.Frustum();this.eye=new THREE.Vector3();this.models=new Map();this.catalogues=new Map();this.catalogueErrors=new Map();this.requests=new Map();this.retiring=new Map();this.releaseFailures=new Map();this.supportHolds=new Map();this.closed=false;this.lastCheck=-Infinity;this.lastPlan=-Infinity;this.lastCamera=null;this.lastOptions=null;
   this.cache=new TileCache({abortOnPause:false,limit:this.limits.count,concurrency:this.limits.concurrency,load:(uid,signal)=>this.load(uid,signal),dispose:(entry,hint)=>{if(hint?.replacedBy)disposeOfficialModel(entry);else this.release(entry).catch(()=>{});},onChange:()=>{this.dirty=true;if(!this.closed)this.onChange();}});
   this.activationGroups=new AtomicModelGroups(this,ModelBudgetDeferred);
  }
@@ -28,7 +34,7 @@ export class OfficialModelLayer{
   const controller=new AbortController();this.catalogueErrors.delete(url);
   const promise=Promise.resolve().then(async()=>{
    try{
-    const response=await fetch(url,{signal:controller.signal});if(!response.ok)throw new Error('Model catalogue HTTP '+response.status);
+    const response=await fetchCityData(url,{signal:controller.signal});if(!response.ok)throw new Error('Model catalogue HTTP '+response.status);
     const text=await response.text();if(text.length>1024*1024)throw new Error('Model catalogue exceeds compact inventory budget');
     const raw=JSON.parse(text),entries=await attachModelVariants(prepareModelCatalogue(raw,url),raw,url);
     if(this.closed||controller.signal.aborted)return false;
@@ -51,6 +57,11 @@ export class OfficialModelLayer{
   }
   return !building.modelGeometry||this.stream.detailedModels.has(uid);
  }
+ setNearbyOnly(value){
+  this.nearbyOnly=!!value;
+  this.dirty=true;
+  if(this.lastCamera)this.plan(this.lastCamera,{...this.lastOptions,force:true});
+ }
  setQuality(quality){
   if(quality!=='auto'&&!MODEL_QUALITY_LEVELS.includes(quality))throw new Error('Unknown model quality');
   if(this.quality===quality)return;
@@ -59,6 +70,7 @@ export class OfficialModelLayer{
   for(const controller of this.cache.running.values())controller.abort();
   this.cache.reloads.clear();
   if(quality==='base'){
+   if(this.skyline)this.skyline.mesh.visible=false;
    this.cache.plan([]);
    for(const controller of this.cache.running.values())controller.abort();
    this.byteCache.cancelPending();this.cache.errors.clear();
@@ -213,13 +225,17 @@ export class OfficialModelLayer{
   const planStart=metrics.start();metrics.count('plans');
   if(!this.index||this.index.entries.size!==this.models.size){const start=metrics.start();this.index=new ModelSpatialIndex(this.models);metrics.end('modelIndexMs',start);}
   this.matrix.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse);this.frustum.setFromProjectionMatrix(this.matrix);this.eye.setFromMatrixPosition(camera.matrixWorld);
+  this.skyline?.update(this.index,this.frustum,this.eye,this.stream);
+  const nearMetres=this.nearbyOnly?this.limits.detailDistance:Infinity;
   const projectedPixels=new Map(),pixelsFor=(uid,box,visible=true)=>{
    if(!visible)return Infinity;
    if(projectedPixels.has(uid))return projectedPixels.get(uid);
    const pixels=projectedBounds(box,this.matrix,viewportWidth,viewportHeight).pixels;projectedPixels.set(uid,pixels);return pixels;
   };
+  const activeTile=building=>!this.stream.cache||this.stream.cache.wanted.includes(building?.tile);
   const query=this.index.query(this.frustum,this.eye,{eligible:({entry,box})=>
-   this.supportAvailable(entry.uid,'native')&&pixelsFor(entry.uid,box)>=this.limits.minPixels}),rows=new Map(query.rows.map(row=>[row.entry.uid,row]));
+   box.distanceToPoint(this.eye)<=nearMetres&&pixelsFor(entry.uid,box)>=this.limits.minPixels&&
+   activeTile(this.stream.getLoadedBuilding(entry.uid))&&this.supportAvailable(entry.uid,'native')}),rows=new Map(query.rows.map(row=>[row.entry.uid,row]));
   for(const uid of new Set([...this.cache.entries.keys(),...this.cache.running.keys(),selectedUid].filter(Boolean))){const row=this.index.entries.get(uid);if(row)rows.set(uid,row);}
   metrics.record('plannerCandidates',rows.size);metrics.record('plannerNodes',query.visited);
   this.selectedAssets.clear();
@@ -240,7 +256,8 @@ export class OfficialModelLayer{
    const collision=resident&&collisionPosition&&box.distanceToPoint(collisionPosition)<=60;
    const projected=pixelsFor(uid,box,visible);
    if(visible)visibleUids.add(uid);
-   const threshold=limits.minPixels*(resident?.65:1),useful=visible&&projected>=threshold;
+   const useful=activeTile(building)&&detailIsUseful({
+    visible,distance,pixels:projected,minPixels:limits.minPixels,nearMetres,resident});
    let keepVisible=false;
    if(resident&&visible&&!useful){if(!this.smallSince.has(uid))this.smallSince.set(uid,now);const deadline=this.smallSince.get(uid)+2000;keepVisible=now<deadline;if(keepVisible)this.nextCheck=Math.min(this.nextCheck,deadline);}else this.smallSince.delete(uid);
    if(selected||collision||useful||keepVisible){
@@ -305,9 +322,9 @@ export class OfficialModelLayer{
  setLoadingPaused(paused){this.cache.setPaused(paused);}
  get stats(){
   const entries=[...this.cache.entries.values()],held=[...new Set([...entries,...this.retiring.keys(),...this.releaseFailures.keys()])],cost=held.reduce((sum,e)=>({geometryBytes:sum.geometryBytes+e.budget.geometryBytes,residentBytes:sum.residentBytes+e.budget.residentBytes,triangles:sum.triangles+e.budget.triangles}),{geometryBytes:0,residentBytes:0,triangles:0});
-  return {profile:this.profile,quality:this.quality,catalogues:this.catalogues.size,available:this.models.size,cached:entries.length,visible:entries.filter(e=>e.group.visible).length,pending:this.cache.running.size+this.requests.size,loadingPaused:this.cache.paused,retiring:this.retiring.size,wanted:this.cache.wanted.length,supportHolds:[...this.supportHolds].map(([uid,reason])=>({uid,reason})),errors:[...this.catalogueErrors.keys(),...[...this.cache.errors].filter(([,error])=>!(error instanceof ModelBudgetDeferred)).map(([uid])=>uid),...this.releaseFailures.keys()].map(value=>typeof value==='string'?value:'restore:'+value.record.uid),variantErrors:[...this.failedVariants].map(([variantId,diagnostic])=>({variantId,diagnostic})),...cost,limits:this.limits,warm:entries.filter(e=>!this.drawWanted.has(e.record.uid)).length,compressed:this.byteCache.stats,drawCalls:entries.reduce((n,e)=>n+(e.group.visible?(e.budget.drawCalls??e.meshes?.length??1):0),0)};
+  return {profile:this.profile,quality:this.quality,nearbyOnly:this.nearbyOnly,skyline:this.skyline?.mesh.visible?this.skyline.mesh.count:0,catalogues:this.catalogues.size,available:this.models.size,cached:entries.length,visible:entries.filter(e=>e.group.visible).length,pending:this.cache.running.size+this.requests.size,loadingPaused:this.cache.paused,retiring:this.retiring.size,wanted:this.cache.wanted.length,supportHolds:[...this.supportHolds].map(([uid,reason])=>({uid,reason})),errors:[...this.catalogueErrors.keys(),...[...this.cache.errors].filter(([,error])=>!(error instanceof ModelBudgetDeferred)).map(([uid])=>uid),...this.releaseFailures.keys()].map(value=>typeof value==='string'?value:'restore:'+value.record.uid),variantErrors:[...this.failedVariants].map(([variantId,diagnostic])=>({variantId,diagnostic})),...cost,limits:this.limits,warm:entries.filter(e=>!this.drawWanted.has(e.record.uid)).length,compressed:this.byteCache.stats,drawCalls:entries.reduce((n,e)=>n+(e.group.visible?(e.budget.drawCalls??e.meshes?.length??1):0),0)};
  }
  async dispose(){
-  if(this.closed)return;this.closed=true;for(const controller of this.activeControllers.values())controller.abort();for(const {controller} of this.requests.values())controller.abort();this.cache.close();this.byteCache.close();await Promise.allSettled([...this.activationGroups.flights.values()].map(f=>f.promise));await Promise.allSettled([...this.retiring.values()]);this.models.clear();this.drawCosts.clear();this.catalogues.clear();this.catalogueErrors.clear();
+  if(this.closed)return;this.closed=true;this.skyline?.dispose();for(const controller of this.activeControllers.values())controller.abort();for(const {controller} of this.requests.values())controller.abort();this.cache.close();this.byteCache.close();await Promise.allSettled([...this.activationGroups.flights.values()].map(f=>f.promise));await Promise.allSettled([...this.retiring.values()]);this.models.clear();this.drawCosts.clear();this.catalogues.clear();this.catalogueErrors.clear();
  }
 }
