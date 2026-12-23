@@ -17,8 +17,15 @@ export function makeTerrainSampler(data,renderHydro=data.hydro) {
   const nativeGridFallback=data.nativeMesh?.source?.numericalCoverageGap?.policy==='parent-grid-fallback';
   // The renderer clips every regular descendant with the root water geometry.
   // Native source surfaces remain complete and are drawn above any water bed.
-  const patches=(data.patches||[]).map(patch=>makeTerrainSampler(patch,patch.nativeMesh?null:renderHydro));
-  const patchIndex=new TerrainPatchIndex((data.patches||[]).map((patch,i)=>({value:patches[i],bounds:terrainGridBounds(patch,ORIGIN)})));
+  const patches=new WeakMap();
+  let patchIndex;
+  function setPatches(rows){
+    patchIndex=new TerrainPatchIndex(rows.map(patch=>{
+      if(!patches.has(patch))patches.set(patch,makeTerrainSampler(patch,patch.nativeMesh?null:renderHydro));
+      return {value:patches.get(patch),bounds:terrainGridBounds(patch,ORIGIN)};
+    }));
+  }
+  setPatches(data.patches||[]);
   const patchAt=(x,z)=>patchIndex.query(x,z).find(p=>p.contains(x,z));
   // Sibling patches are all drawn. Sample their visible top at this point;
   // a parent's covered coarse grid remains excluded by the child fallback.
@@ -48,7 +55,7 @@ export function makeTerrainSampler(data,renderHydro=data.hydro) {
   }
   // Vertex heights already match the rendered land floor and submerged bed.
   // Clamping after interpolation creates a phantom shelf across coastal faces.
-  return {raw:(x,z)=>patchAt(x,z)?.raw(x,z)??sample(x,z),contains,grid,mappedWater,height:(x,z)=>renderedPatchHeight(patchHeight(x,z),waterAt(x,z)?.illustrativeBed,()=>sample(x,z,true)),resolutionAt:(x,z)=>patchAt(x,z)?.resolutionAt(x,z)??Math.abs(g.aE)};
+  return {setPatches,raw:(x,z)=>patchAt(x,z)?.raw(x,z)??sample(x,z),contains,grid,mappedWater,height:(x,z)=>renderedPatchHeight(patchHeight(x,z),waterAt(x,z)?.illustrativeBed,()=>sample(x,z,true)),resolutionAt:(x,z)=>patchAt(x,z)?.resolutionAt(x,z)??Math.abs(g.aE)};
 }
 export function inRing(x,z,ring) {
   let inside=false;

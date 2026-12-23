@@ -18,8 +18,10 @@ export function disposeGroup(group){
  for(const g of geometries)g.dispose();for(const m of materials)m.dispose();
 }
 export class CityStreaming {
- constructor({manifest,terrain,sampler,scene,onChange,activity,inspection,viewProfile}){
+ constructor({manifest,terrain,sampler,scene,onChange,activity,inspection,viewProfile,patches}){
   this.viewProfile=viewProfile;
+  this.patches=patches;
+  if(patches)patches.onChange=()=>{this.revision++;this.sync();this.onChange?.();};
   this.tileLimit=viewProfile==='mobile'?12:24;
   this.tileFrustum=new THREE.Frustum();
   this.tileMatrix=new THREE.Matrix4();
@@ -42,6 +44,9 @@ export class CityStreaming {
    if(this.manifest.activityTiles&&(!entry||!Number.isInteger(entry.profile)||entry.profile<0||entry.profile>4||!Number.isFinite(entry.retailTop)||entry.retailTop<0))throw new Error(`Invalid city activity ${id} for ${b.uid}`);
    b.activity=entry;
   }
+  // Terrain must be sampled before roads, parks and trees are baked.
+  await this.patches?.waitFor([id]);
+  if(signal.aborted)throw new DOMException('Aborted','AbortError');
   const baked=await this.prepareBuildings(data,signal),{index,buildings}=baked;
   let roads,nature;
   try{
@@ -213,7 +218,7 @@ export class CityStreaming {
   for(const e of this.cache.entries.values())e.nature.applyMask((x,z,r)=>!!this.surfaceMask.collision(x,z,0,1000,r));
  }
  sync(){
-  const wanted=new Set(this.cache.wanted);
+  const wanted=new Set(this.cache.wanted.filter(id=>!this.patches||this.patches.ready(id)));
   for(const [id,e] of this.cache.entries){
    if(!e.buildings.group.parent){this.buildings.add(e.buildings.group);this.inspection?.register(e.buildings.group,'structures');this.roads.add(e.roads);this.trees.add(e.nature.group);}
    const visible=wanted.has(id),near=distanceToBounds(...this.focus,this.meta.get(id).bounds)<=this.detailRadius;
@@ -244,15 +249,25 @@ export class CityStreaming {
    }
    ids=planBaseTiles(rows,{radius,limit:this.tileLimit});
   }
+  this.patches?.plan(ids,x,z);
   if(ids.join('|')!==this.cache.wanted.join('|'))this.cache.plan(ids);else this.sync();return ids;
  }
- setLoadingPaused(paused){this.cache.setPaused(paused);}
+ setLoadingPaused(paused){this.cache.setPaused(paused);this.patches?.cache.setPaused(paused);}
+ retry(){this.patches?.cache.retry();this.cache.retry();}
  required(x,z,r=35){return this.manifest.tiles.filter(t=>distanceToBounds(x,z,t.bounds)<=r).map(t=>t.id);}
- readyAt(x,z,r=35){return this.cache.ready(this.required(x,z,r));}
- async arrive(x,z,radius=3200){this.plan(x,z,radius);return this.cache.waitFor(this.required(x,z,500));}
+ readyAt(x,z,r=35){
+  const ids=this.required(x,z,r);
+  return this.cache.ready(ids)&&(!this.patches||(ids.every(id=>this.patches.ready(id))&&
+   this.patches.readyAt(x,z,r)));
+ }
+ async arrive(x,z,radius=3200){
+  this.plan(x,z,radius);
+  const ids=this.required(x,z,500);
+  await Promise.all([this.cache.waitFor(ids),this.patches?.waitFor(ids,x,z)]);
+ }
  async getBuilding(tile,uid){
   const meta=this.meta.get(tile);if(!meta)throw new Error('Unknown city section');
-  this.plan(...meta.centre,3200);await this.cache.waitFor([tile]);return this.getLoadedBuilding(uid);
+  this.plan(...meta.centre,3200);await Promise.all([this.cache.waitFor([tile]),this.patches?.waitFor([tile])]);return this.getLoadedBuilding(uid);
  }
  pickMeshes(ray){
   if(!this.buildings.visible)return [];
@@ -268,6 +283,14 @@ export class CityStreaming {
  }
  get stats(){
   let loaded=0,trees=0,suppressedBuildings=0;for(const id of this.cache.wanted){const e=this.cache.entries.get(id);if(e){loaded+=e.data.buildings.length;trees+=e.nature.count;suppressedBuildings+=e.suppressedBuildings||0;}}
-  return {wanted:this.cache.wanted.length,cached:this.cache.entries.size,loaded:this.cache.wanted.filter(id=>this.cache.entries.has(id)).length,pending:this.cache.wanted.filter(id=>!this.cache.entries.has(id)&&!this.cache.errors.has(id)).length,loadingPaused:this.cache.paused,errors:this.cache.wanted.filter(id=>this.cache.errors.has(id)),forms:loaded,trees,suppressedBuildings,detailedModels:[...this.detailedModels.values()].filter(d=>d.active).length,infrastructureErrors:[...this.infrastructureErrors.keys()]};
+  const terrain=this.patches?.stats;
+  const ready=id=>this.cache.entries.has(id)&&(!this.patches||this.patches.ready(id));
+  const errors=this.cache.wanted.filter(id=>this.cache.errors.has(id));
+  if(terrain)errors.push(...terrain.errors.map(id=>'terrain-'+id));
+  const pending=this.cache.wanted.filter(id=>!this.cache.entries.has(id)&&!this.cache.errors.has(id)).length;
+  return {terrain,wanted:this.cache.wanted.length,cached:this.cache.entries.size,
+   loaded:this.cache.wanted.filter(ready).length,pending:pending+(terrain?.pending||0),
+   loadingPaused:this.cache.paused,errors,forms:loaded,trees,suppressedBuildings,
+   detailedModels:[...this.detailedModels.values()].filter(d=>d.active).length,infrastructureErrors:[...this.infrastructureErrors.keys()]};
  }
 }

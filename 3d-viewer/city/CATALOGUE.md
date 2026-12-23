@@ -37,7 +37,13 @@ For the browser tests above, use the catalogue URL in the build, never the stora
 
 ### Cold-load measurement
 
-The local HTTPS rehearsal of `dbff9832a7d6-v1` requested all 500 terrain patches on startup at both 1200 and 390 CSS pixels. They account for 783,299,134 bytes of uncompressed JSON before bridge, tile and model requests. This is a sum of file sizes, not a measured internet transfer or a hardware performance benchmark. To reproduce, sum the inventory byte counts for the URLs in `manifest.terrainPatches`. The viewer currently waits for all of these in `init`. Before a broad rollout, check real transfer sizes and memory on target devices. Any later changes to terrain loading must keep rendering, sampling, collision and building support aligned.
+The earlier viewer waited for all 500 terrain patches in `dbff9832a7d6-v1` before starting. That is 783,299,134 bytes of decoded JSON, excluding the common 7,562,298-byte terrain grid. Sum the byte counts for `manifest.terrainPatches` in the release inventory to reproduce the baseline. These sizes exclude HTTP compression, models, bridges and tile requests.
+
+The viewer now starts with the territory-wide 70 m mesh. It fetches patches for the 500 m movement area first, then for planned building tiles with a 70 m edge margin. Two requests run concurrently on mobile and three on desktop. A tile waits for its refinements before baking roads and vegetation. A failed patch keeps coarse ground visible and blocks dependent movement until Retry succeeds. Leaving the area restores the underlying grid and clipped shore cells and releases the patch. Returning can require a new download.
+
+The viewer ships a small lookup of file hashes and parent cell rectangles. To refresh it after a catalogue change, run `node city/create-terrain-index.mjs /path/to/extracted-release` from `3d-viewer` using a verified release containing `hashes.json`. The generator verifies the parent, manifest, patch bytes and grid alignment. Review the generated `city/terrain-coverage.js` diff. Assets still come from the existing catalogue. Unindexed patches remain required across all districts. A changed pinned parent disables the old spatial lookup.
+
+In the local two-origin Chromium rehearsal the settled 1,200 CSS pixel Peng Chau view used 68 patches (72,053,642 decoded bytes across six tiles). Inspect `window.__city.state.stream.terrain` to compare current resident patch bytes (`loadedBytes`) with cumulative fetched patch bytes (`bytesRead`). Measure actual transfers, frame times and peak memory on target devices before drawing performance conclusions.
 
 ## Progressive demo
 

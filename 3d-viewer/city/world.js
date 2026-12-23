@@ -20,7 +20,7 @@ function makeNativeTerrain(data) {
  const geo=new THREE.BufferGeometry();geo.setAttribute('position',new THREE.BufferAttribute(positions,3));geo.setAttribute('color',new THREE.BufferAttribute(colours,3));geo.setIndex(new THREE.BufferAttribute(indices,1));geo.computeVertexNormals();
  const mesh=new THREE.Mesh(geo,new THREE.MeshStandardMaterial({vertexColors:true,roughness:1,metalness:0,side:THREE.DoubleSide,polygonOffset:true,polygonOffsetFactor:1,polygonOffsetUnits:1}));applyNativeTerrainDepthBias(mesh.material);mesh.receiveShadow=true;mesh.name='Lands Department · native source terrain triangles';return mesh;
 }
-export function makeTerrain(data) {
+export function makeTerrain(data,mask) {
  if(data.nativeMesh)return makeNativeTerrain(data);
  const {w,h,elev,vegetation}=data,g=data.meta.georef;
  const coveredCells=[...(data.patches||[]).map(p=>p.coarseCells),...(data.patchExclusions||[])];
@@ -46,6 +46,7 @@ export function makeTerrain(data) {
  let k=0;for(let r=0;r<h-1;r++)for(let c=0;c<w-1;c++){const a=r*w+c;if(cutCells.has(a))continue;if(covered(c,r))continue;if(!elev[a]&&!elev[a+1]&&!elev[a+w]&&!elev[a+w+1])continue;indices.set([a,a+w,a+1,a+1,a+w,a+w+1],k);k+=6;}
  const geo=new THREE.BufferGeometry();geo.setAttribute('position',new THREE.BufferAttribute(positions,3));geo.setAttribute('color',new THREE.BufferAttribute(colours,3));geo.setIndex(new THREE.BufferAttribute(indices.slice(0,k),1));geo.computeVertexNormals();
  const material=new THREE.MeshStandardMaterial({vertexColors:true,roughness:1,metalness:0,polygonOffset:true,polygonOffsetFactor:1,polygonOffsetUnits:1});
+ mask?.trackGrid(geo);
  const mesh=new THREE.Mesh(geo,material);mesh.receiveShadow=true;mesh.name=`Lands Department · ${g.aE} m terrain`;
  if(data.patches?.length||cutCells.size||data.hydro&&!data.hydroChunk){
   const group=new THREE.Group();group.name='Lands Department terrain';group.add(mesh);
@@ -53,25 +54,26 @@ export function makeTerrain(data) {
   const extra=(values,hex,name)=>{
    if(!values.length)return;const geometry=new THREE.BufferGeometry();geometry.setAttribute('position',new THREE.Float32BufferAttribute(values,3));
    if(!hex){const colours=[];for(let i=0;i<values.length;i+=3){const c=Math.max(0,Math.min(w-1,Math.round((values[i]+ORIGIN[0]-g.bE)/g.aE))),r=Math.max(0,Math.min(h-1,Math.round((ORIGIN[1]-values[i+2]-g.bN)/g.aN))),j=(r*w+c)*3;colours.push(...geo.attributes.color.array.slice(j,j+3));}geometry.setAttribute('color',new THREE.Float32BufferAttribute(colours,3));}
+   if(!hex)mask?.trackCuts(geometry,cutCells);
    geometry.computeVertexNormals();const m=new THREE.Mesh(geometry,hex?new THREE.MeshStandardMaterial({color:hex,roughness:1,side:THREE.DoubleSide}):material);m.receiveShadow=true;m.name=name;group.add(m);
   };
   extra(flat,null,data.hydro?.region==='tai-o'?'Terrain clipped to mapped Tai O water':'Terrain clipped to mapped water');
   if(data.hydro&&!data.hydroChunk){extra(data.hydro.bedTriangles||[],'#655f4c','Illustrative submerged bed · not surveyed bathymetry');extra(data.hydro.bankTriangles||[],'#918d73','Mapped bank faces · existing terrain heights');}
-  // Chunk each level independently. Parent cells covered by children must be
-  // omitted in every intersecting chunk; render each child once, not per chunk.
-  function addPatch(patch){
-   if(patch.nativeMesh){group.add(makeNativeTerrain(patch));return;}
-   for(let r=0;r<patch.h-1;r+=196)for(let c=0;c<patch.w-1;c+=196){
-    const w=Math.min(197,patch.w-c),h=Math.min(197,patch.h-r),elev=[],vegetation=[],renderedElev=patch.renderedElev?[]:undefined,g=patch.meta.georef;
-    for(let y=0;y<h;y++){if(renderedElev)renderedElev.push(...patch.renderedElev.slice((r+y)*patch.w+c,(r+y)*patch.w+c+w));elev.push(...patch.elev.slice((r+y)*patch.w+c,(r+y)*patch.w+c+w));vegetation.push(...patch.vegetation.slice((r+y)*patch.w+c,(r+y)*patch.w+c+w));}
-    const patchExclusions=[...(patch.patches||[]).map(p=>p.coarseCells),...(patch.patchExclusions||[])].map(([x0,z0,x1,z1])=>[x0-c,z0-r,x1-c,z1-r]);
-    group.add(makeTerrain({w,h,elev,vegetation,renderedElev,patchExclusions,hydro:data.hydro,hydroChunk:true,meta:{georef:{...g,bE:g.bE+c*g.aE,bN:g.bN+r*g.aN}}}));
-   }
-   for(const child of patch.patches||[])addPatch(child);
-  }
-  for(const patch of data.patches||[])addPatch(patch);
+  for(const patch of data.patches||[])addTerrainPatch(group,patch,data.hydro);
   return group;
  }return mesh;
+}
+
+// Shared by static terrain and the streamed patch lifecycle.
+export function addTerrainPatch(group,patch,hydro){
+ if(patch.nativeMesh){group.add(makeNativeTerrain(patch));return;}
+ for(let r=0;r<patch.h-1;r+=196)for(let c=0;c<patch.w-1;c+=196){
+  const w=Math.min(197,patch.w-c),h=Math.min(197,patch.h-r),elev=[],vegetation=[],renderedElev=patch.renderedElev?[]:undefined,g=patch.meta.georef;
+  for(let y=0;y<h;y++){if(renderedElev)renderedElev.push(...patch.renderedElev.slice((r+y)*patch.w+c,(r+y)*patch.w+c+w));elev.push(...patch.elev.slice((r+y)*patch.w+c,(r+y)*patch.w+c+w));vegetation.push(...patch.vegetation.slice((r+y)*patch.w+c,(r+y)*patch.w+c+w));}
+  const patchExclusions=[...(patch.patches||[]).map(p=>p.coarseCells),...(patch.patchExclusions||[])].map(([x0,z0,x1,z1])=>[x0-c,z0-r,x1-c,z1-r]);
+  group.add(makeTerrain({w,h,elev,vegetation,renderedElev,patchExclusions,hydro,hydroChunk:true,meta:{georef:{...g,bE:g.bE+c*g.aE,bN:g.bN+r*g.aN}}}));
+ }
+ for(const child of patch.patches||[])addTerrainPatch(group,child,hydro);
 }
 export function makeWater(){return createTidalWater();}
 export function extrudeBuilding(b){return createBuildingGeometry(b);}

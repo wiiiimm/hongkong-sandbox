@@ -14,6 +14,7 @@ export function catalogueURL(value){
 }
 
 export function releasedOriginalCount(){return release?.originalCount;}
+export function cityDataDigest(path){return release&&inventoryItem(cityDataURL(path)).sha256;}
 
 export function cityDataURL(path){
  if(!release)return path;

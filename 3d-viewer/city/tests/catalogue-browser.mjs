@@ -85,10 +85,11 @@ try{
   });
   const url=new URL(viewer);url.searchParams.set('district',place);
   await page.goto(url.href);
+  page.on('pageerror',error=>console.error(error.name,error.message.split('?')[0]));
   await page.waitForFunction(()=>{
    const s=window.__city?.state;
    return s?.stream.pending===0&&!s.loadingTravel&&!s.travelling&&s.models.catalogues>0;
-  },null,{timeout:360000});
+  },null,{timeout:480000});
   const {stream,models,place:arrived}=await page.evaluate(()=>window.__city.state);
   assert.equal(arrived,place);
   assert.equal(models.nearbyOnly,true);
@@ -106,7 +107,27 @@ try{
   assert.deepEqual([...errors,...stream.errors,...models.errors],[]);
   if(mobile)assert.equal(models.profile,'mobile');
   for(const part of ['/tiles/','/activity/','/official-models/','/terrain.json'])assert.ok(remote.some(name=>name.includes(part)),part);
-  console.log({place,width,tiles:stream.loaded,forms:stream.forms,profile:models.profile});
+  const {terrain}=stream;
+  assert.ok(terrain.loaded>0&&terrain.loaded===terrain.wanted&&terrain.loaded<terrain.total);
+  assert.ok(terrain.loadedBytes>0&&terrain.bytesRead>=terrain.loadedBytes);
+  console.log({place,width,tiles:stream.loaded,forms:stream.forms,profile:models.profile,terrain});
+  if(!mobile){
+   // Reuse the same scene. A new district must release the previous surface,
+   // then restore the original patch set when returning.
+   for(const destination of ['ngongping',place]){
+    await page.locator('.district[data-place="'+destination+'"]').evaluate(button=>button.click());
+    await page.waitForFunction(target=>{
+     const s=window.__city.state;
+     return s.place===target&&!s.travelling&&!s.loadingTravel&&!s.stream.pending&&s.stream.forms>0;
+    },destination,{timeout:420000});
+    const next=await page.evaluate(()=>window.__city.state.stream);
+    assert.deepEqual([...errors,...next.errors],[]);
+    assert.equal(next.loaded,next.wanted);
+    assert.equal(next.terrain.loaded,next.terrain.wanted);
+    assert.ok(next.terrain.bytesRead>next.terrain.loadedBytes);
+    console.log({destination,terrain:next.terrain});
+   }
+  }
   await page.close();
  }
 }finally{await browser.close();}

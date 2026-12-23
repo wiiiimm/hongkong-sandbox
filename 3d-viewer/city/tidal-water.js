@@ -42,6 +42,9 @@ export function createTidalWater(){
        uniform sampler2D uCloudTex; uniform float uCloudScale; uniform float uTime;`);
       applyShorelineShader(shader);
      };
+     mat.addEventListener('dispose',function releaseShore(){
+      shoreMaterials.delete(mat);mat.removeEventListener('dispose',releaseShore);
+     });
      shoreMaterials.set(mat,{previous,key,compile});mat.onBeforeCompile=compile;mat.customProgramCacheKey=()=>key.call(mat)+'-tidal-shore-v1';mat.needsUpdate=true;
     }
    });
